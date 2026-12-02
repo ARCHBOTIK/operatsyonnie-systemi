@@ -1,0 +1,36 @@
+services:
+  relay:
+    build: .
+    environment:
+      RELAY_ADMIN_TOKEN: ${RELAY_ADMIN_TOKEN:?Generate an administrator token}
+      RELAY_TRUST_PROXY: '1'
+    volumes:
+      - relay-data:/data
+    restart: unless-stopped
+    mem_limit: 768m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    networks: [private]
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?Set a dedicated relay domain}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    networks: [private, public]
+networks:
+  private:
+    internal: true
+  public:
+volumes:
+  relay-data:
+  caddy-data:
+  caddy-config:

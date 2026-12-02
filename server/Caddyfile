@@ -1,0 +1,11 @@
+{
+	admin off
+}
+
+{$RELAY_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+	request_body {
+		max_size 23MB
+	}
+	reverse_proxy relay:8080
+}
