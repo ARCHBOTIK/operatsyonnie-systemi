@@ -239,6 +239,19 @@ public static class P2PProtocol
         if (payloadLength < 0 || payloadLength > MaxPacketSize)
             throw new InvalidDataException($"Invalid packet payload size: {payloadLength}. Max allowed: {MaxPacketSize}.");
 
+        // A public LAN listener must validate control-frame lengths before allocating
+        // a body. The large packet allowance is only for authenticated vault data.
+        bool validLength = type switch
+        {
+            P2PMessageType.Init => payloadLength == NonceLength,
+            P2PMessageType.AuthRequest => payloadLength == NonceLength + MacLength,
+            P2PMessageType.AuthResponse => payloadLength == MacLength,
+            P2PMessageType.VaultPayload => payloadLength >= AesGcmNonceLength + AesGcmTagLength,
+            _ => false
+        };
+        if (!validLength)
+            throw new InvalidDataException("Invalid P2P message payload length.");
+
         byte[] payload = payloadLength > 0
             ? await ReadExactAsync(stream, payloadLength, cancellationToken)
             : [];

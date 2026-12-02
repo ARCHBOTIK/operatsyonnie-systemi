@@ -164,7 +164,8 @@ public sealed class QrPairingPayload
 
     internal static bool IsPrivateIpv4(string? value)
     {
-        if (!IPAddress.TryParse(value, out IPAddress? address) || address.AddressFamily != AddressFamily.InterNetwork)
+        if (!IPAddress.TryParse(value, out IPAddress? address) || address.AddressFamily != AddressFamily.InterNetwork ||
+            !string.Equals(address.ToString(), value, StringComparison.Ordinal))
             return false;
 
         byte[] bytes = address.GetAddressBytes();

@@ -76,20 +76,16 @@ public sealed class TcpBridge : IImportReceiverService
             .Any(path => File.Exists(path) && new FileInfo(path).Length > 0);
     }
 
-    public IReadOnlyList<string> GetLocalPeerAddresses()
-    {
-        string? ipAddress = _networkService.GetLocalIpAddress();
-        return string.IsNullOrWhiteSpace(ipAddress) ? [] : [ipAddress];
-    }
+    public IReadOnlyList<string> GetLocalPeerAddresses() => _networkService.GetLocalIpAddresses();
 
     public string? GetLocalPeerAddress() => _networkService.GetLocalIpAddress();
 
     public string GetPeerAddressHint()
     {
-        string? ipAddress = _networkService.GetLocalIpAddress();
-        return string.IsNullOrWhiteSpace(ipAddress)
+        IReadOnlyList<string> addresses = GetLocalPeerAddresses();
+        return addresses.Count == 0
             ? "IP-адрес не найден. Подключитесь к Wi-Fi или локальной сети."
-            : $"Адрес этого устройства: {ipAddress}";
+            : $"Локальные адреса этого устройства: {string.Join(", ", addresses)}";
     }
 
     public async Task<SyncOperationResult> SendVaultToPeerAsync(
@@ -109,9 +105,11 @@ public sealed class TcpBridge : IImportReceiverService
         if (!HasTransferableVault())
             return Error(SyncTransferMode.Upload, "Локальная база пуста или ещё не создана.");
 
+        byte[]? bundle = null;
         try
         {
-            byte[] bundle = CreateVaultBundle();
+            token.ThrowIfCancellationRequested();
+            bundle = CreateVaultBundle();
             await _networkService.SendVaultFlowAsync(host.Trim(), normalizedCode, bundle, token);
             return Success(SyncTransferMode.Upload, "База успешно зашифрована и передана на устройство.");
         }
@@ -127,6 +125,11 @@ public sealed class TcpBridge : IImportReceiverService
         {
             return Error(SyncTransferMode.Upload, $"Не удалось передать базу: {exception.Message}");
         }
+        finally
+        {
+            if (bundle is not null)
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(bundle);
+        }
     }
 
     public async Task<SyncOperationResult> ReceiveVaultFromPeerAsync(
@@ -135,10 +138,13 @@ public sealed class TcpBridge : IImportReceiverService
     {
         ArgumentNullException.ThrowIfNull(pairingSecret);
 
+        IPendingVaultImport? pendingImport = null;
         try
         {
-            IPendingVaultImport pendingImport = await ReceiveVaultForConfirmationAsync(pairingSecret, token);
+            pendingImport = await ReceiveVaultForConfirmationAsync(pairingSecret, token);
+            token.ThrowIfCancellationRequested();
             pendingImport.Commit();
+            pendingImport = null;
             return Success(SyncTransferMode.Download, "База успешно принята и установлена. Введите мастер-пароль повторно.");
         }
         catch (OperationCanceledException)
@@ -148,6 +154,11 @@ public sealed class TcpBridge : IImportReceiverService
         catch (Exception exception)
         {
             return Error(SyncTransferMode.Download, $"Не удалось принять базу: {exception.Message}");
+        }
+        finally
+        {
+            try { pendingImport?.Rollback(); }
+            catch (Exception exception) { WriteDiagnostic($"Could not roll back LAN import: {exception.GetType().Name}"); }
         }
     }
 
@@ -166,8 +177,10 @@ public sealed class TcpBridge : IImportReceiverService
         try
         {
             bundle = await _networkService.StartReceiverFlowAsync(pairingSecret, token);
+            token.ThrowIfCancellationRequested();
             transaction = new VaultImportTransaction();
             transaction.Prepare(bundle);
+            token.ThrowIfCancellationRequested();
             return new PendingVaultImport(transaction, _keyManager);
         }
         catch

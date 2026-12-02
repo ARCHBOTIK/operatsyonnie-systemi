@@ -12,3 +12,7 @@ SecurePassword/.vs/SecurePassword.slnx/v17/DocumentLayout.json
 SecurePassword/SecurePassword/SecurePassword.csproj.user
 /SecurePassword.Tests/bin
 /SecurePassword.Tests/obj
+/InternetTransfer.Smoke/bin/
+/InternetTransfer.Smoke/obj/
+/LAN.NetworkSmoke/bin/
+/LAN.NetworkSmoke/obj/
