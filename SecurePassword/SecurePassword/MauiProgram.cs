@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Maui.LifecycleEvents;
 using ZXing.Net.Maui.Controls;
@@ -62,6 +63,24 @@ public static class MauiProgram
             new SecureRepository<NoteEntry>(
                 Path.Combine(FileSystem.AppDataDirectory, "notes.dat"),
                 sp.GetRequiredService<keyManager>()));
+
+        builder.Services.AddSingleton(sp =>
+        {
+            string? relay = typeof(MauiProgram).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .SingleOrDefault(x => x.Key == "SecurePasswordRelayUrl")?.Value;
+            InternetTransferClient? client = null;
+            if (Uri.TryCreate(relay, UriKind.Absolute, out var origin) && InternetTransferClient.IsRelayOrigin(origin))
+                client = new InternetTransferClient(new HttpClient(new HttpClientHandler
+                {
+                    AllowAutoRedirect = false,
+                    UseCookies = false
+                }), origin);
+            return new InternetEntryTransfer(client,
+                sp.GetRequiredService<VaultSessionService>(),
+                sp.GetRequiredService<SecureRepository<PasswordEntry>>(),
+                sp.GetRequiredService<SecureRepository<CardEntry>>(),
+                sp.GetRequiredService<SecureRepository<NoteEntry>>());
+        });
 
         builder.Services.AddSingleton<SecurePassword.Navigation.IAppRootNavigator, SecurePassword.Navigation.AppRootNavigator>();
         builder.Services.AddTransient<AppShell>();

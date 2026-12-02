@@ -30,6 +30,28 @@
                     </VerticalStackLayout>
                 </Border>
 
+                <Border Style="{StaticResource GlassCardStyle}" IsVisible="{Binding IsInternetEnabled}">
+                    <VerticalStackLayout Spacing="8">
+                        <Label Text="Получить через интернет" Style="{StaticResource SectionHeaderStyle}" />
+                        <Label Text="Вставьте одноразовый код от отправителя. Мастер-пароль отправителя не нужен." Style="{StaticResource HintLabelStyle}" />
+                        <Entry Placeholder="Одноразовый код" Text="{Binding InternetCode}" IsPassword="True"
+                               IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" MaxLength="200" />
+                        <Button Text="Получить запись" Command="{Binding ReceiveInternetCommand}" Style="{StaticResource SecondaryButtonStyle}" />
+                        <Button Text="Отменить" IsVisible="{Binding IsInternetWaiting}"
+                                Command="{Binding CancelReceiverCommand}" Style="{StaticResource SecondaryButtonStyle}" />
+                    </VerticalStackLayout>
+                </Border>
+
+                <Border Style="{StaticResource GlassCardStyle}" IsVisible="{Binding IsInternetConfirmation}">
+                    <VerticalStackLayout Spacing="8">
+                        <Label Text="Добавить запись?" Style="{StaticResource SectionHeaderStyle}" />
+                        <Label Text="{Binding StatusMessage}" Style="{StaticResource HintLabelStyle}" />
+                        <Label Text="Запись будет добавлена в ваше хранилище. Остальные записи не изменятся." Style="{StaticResource HintLabelStyle}" />
+                        <Button Text="Добавить запись" Command="{Binding ConfirmImportCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+                        <Button Text="Отклонить" Command="{Binding RejectImportCommand}" Style="{StaticResource SecondaryButtonStyle}" />
+                    </VerticalStackLayout>
+                </Border>
+
                 <Border Style="{StaticResource GlassCardStyle}" IsVisible="{Binding HasActiveQr}">
                     <VerticalStackLayout Spacing="12" HorizontalOptions="Center">
                         <Label Text="QR-код получателя" Style="{StaticResource SectionHeaderStyle}" HorizontalOptions="Center" />
@@ -70,7 +92,7 @@
                     <Label Text="{Binding StatusMessage}" Style="{StaticResource HintLabelStyle}" />
                 </Border>
 
-                <Border IsVisible="{Binding IsAwaitingConfirmation}" BackgroundColor="#FFF7E6" Stroke="#FADFA1" StrokeThickness="1"
+                <Border IsVisible="{Binding IsLocalConfirmation}" BackgroundColor="#FFF7E6" Stroke="#FADFA1" StrokeThickness="1"
                         StrokeShape="RoundRectangle 12" Padding="16">
                     <VerticalStackLayout Spacing="12">
                         <Label Text="Подтвердите импорт" Style="{StaticResource SectionHeaderStyle}" />

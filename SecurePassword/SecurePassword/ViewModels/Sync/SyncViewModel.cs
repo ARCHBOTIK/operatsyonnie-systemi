@@ -31,6 +31,12 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     private readonly TcpBridge _syncBridge;
     private readonly VaultSessionService _vaultSession;
     private readonly ILogger<SyncViewModel>? _logger;
+    private readonly InternetEntryTransfer? _internet;
+    private IReadOnlyList<InternetEntryChoice> _internetChoices = [];
+    private InternetEntryChoice? _internetSelected;
+    private string? _shareCode;
+    private DateTimeOffset _shareCodeDeadline;
+    private bool _internetInProgress;
 
     private SyncTransferMode _selectedMode;
     private SyncUiState _uiState = SyncUiState.Idle;
@@ -63,11 +69,13 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     public SyncViewModel(
         TcpBridge syncBridge,
         VaultSessionService vaultSession,
-        ILogger<SyncViewModel>? logger = null)
+        ILogger<SyncViewModel>? logger = null,
+        InternetEntryTransfer? internet = null)
     {
         _syncBridge = syncBridge ?? throw new ArgumentNullException(nameof(syncBridge));
         _vaultSession = vaultSession ?? throw new ArgumentNullException(nameof(vaultSession));
         _logger = logger;
+        _internet = internet;
 
         _vaultSession.StateChanged += OnSessionStateChanged;
         _syncBridge.StatusChanged += OnNetworkStatusChanged;
@@ -85,6 +93,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
                 SelectMode(SyncTransferMode.Upload);
         });
 
+        CreateInternetCodeCommand = new AsyncRelayCommand(CreateInternetCodeAsync, () => CanCreateInternetCode);
         InitialiseState();
     }
 
@@ -95,6 +104,84 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     public ICommand StartSendCommand { get; }
     public ICommand CancelSyncCommand { get; }
     public ICommand ToggleManualEntryCommand { get; }
+    public ICommand CreateInternetCodeCommand { get; }
+    public bool IsInternetEnabled => _internet?.IsConfigured == true;
+    public bool CanCreateInternetCode => IsInternetEnabled && CanStart && InternetSelected is not null;
+    public bool HasShareCode => _shareCode is not null;
+    public IReadOnlyList<InternetEntryChoice> InternetChoices
+    {
+        get => _internetChoices;
+        private set => SetProperty(ref _internetChoices, value);
+    }
+    public InternetEntryChoice? InternetSelected
+    {
+        get => _internetSelected;
+        set
+        {
+            if (SetProperty(ref _internetSelected, value))
+            {
+                SetShareCode(null);
+                RaiseCommandsCanExecuteChanged();
+            }
+        }
+    }
+
+    public string? GetShareCode()
+    {
+        if (!_vaultSession.IsAuthenticated || DateTimeOffset.UtcNow >= _shareCodeDeadline)
+            SetShareCode(null);
+        return _shareCode;
+    }
+
+    private void SetShareCode(string? code)
+    {
+        _shareCode = code;
+        OnPropertyChanged(nameof(HasShareCode));
+    }
+
+    private async Task CreateInternetCodeAsync()
+    {
+        if (!CanCreateInternetCode || InternetSelected is not { } choice)
+            return;
+        _vaultSession.RecordActivity();
+        SetShareCode(null);
+        ValidationError = string.Empty;
+        int generation = Interlocked.Increment(ref _currentOperationGeneration);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        _operationCts = cts;
+        _internetInProgress = true;
+        SetState(SyncUiState.Transferring, "Шифруем и отправляем запись…", 0.4);
+        try
+        {
+            // Start the local lifetime before upload so the UI never extends the relay's deadline.
+            var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+            string code = await _internet!.SendAsync(choice, cts.Token);
+            if (generation != _currentOperationGeneration || !_vaultSession.IsAuthenticated || cts.IsCancellationRequested)
+                return;
+            _shareCodeDeadline = deadline;
+            SetShareCode(code);
+            ApplyResult(new SyncOperationResult { Success = true, Mode = SyncTransferMode.Upload,
+                Message = "Одноразовый код готов. Передайте его только получателю." });
+        }
+        catch (Exception)
+        {
+            if (generation == _currentOperationGeneration && _vaultSession.IsAuthenticated)
+                ApplyResult(new SyncOperationResult { Mode = SyncTransferMode.Upload,
+                    Message = "Не удалось отправить запись. Проверьте подключение и повторите." });
+        }
+        finally
+        {
+            if (ReferenceEquals(_operationCts, cts))
+            {
+                _operationCts = null;
+                _internetInProgress = false;
+                if (generation == _currentOperationGeneration && IsOperationActive)
+                    ApplyResult(new SyncOperationResult { Mode = SyncTransferMode.Upload,
+                        Message = "Время отправки истекло. Создайте новый код." });
+                RaiseCommandsCanExecuteChanged();
+            }
+        }
+    }
 
     // ─── Mode ─────────────────────────────────────────────────────────────────
     public SyncTransferMode SelectedMode
@@ -143,7 +230,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     public bool ShowResultBanner => _uiState is SyncUiState.Completed or SyncUiState.Failed or SyncUiState.Cancelled;
 
     // ─── Command gating ────────────────────────────────────────────────────────
-    public bool CanStart => !IsOperationActive && _vaultSession.IsAuthenticated;
+    public bool CanStart => !_disposed && _operationCts is null && !IsOperationActive && _vaultSession.IsAuthenticated;
     public bool CanCancel => IsOperationActive;
 
     // ─── Sender inputs ─────────────────────────────────────────────────────────
@@ -289,11 +376,22 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
         RefreshVaultState();
     }
 
-    private void RefreshVaultState()
+    public void RefreshVaultState()
     {
         HasTransferableVault = _syncBridge.HasTransferableVault();
         HasLocalVault = _syncBridge.LocalVaultExists();
         AddressHint = _syncBridge.GetPeerAddressHint();
+
+        if (IsInternetEnabled && _vaultSession.IsAuthenticated)
+        {
+            try
+            {
+                var old = InternetSelected;
+                InternetChoices = _internet!.ListEntries();
+                InternetSelected = InternetChoices.FirstOrDefault(x => x.Kind == old?.Kind && x.Id == old?.Id);
+            }
+            catch (Exception) { InternetChoices = []; InternetSelected = null; }
+        }
 
         if (!_vaultSession.IsAuthenticated)
         {
@@ -319,7 +417,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     // ─── Start sync ────────────────────────────────────────────────────────────
     public async Task StartSyncAsync()
     {
-        if (IsOperationActive) return;
+        if (IsOperationActive || _operationCts is not null || _disposed) return;
 
         _vaultSession.RecordActivity();
         if (!_vaultSession.IsAuthenticated)
@@ -380,6 +478,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
         {
             _operationCts?.Dispose();
             _operationCts = null;
+            RaiseCommandsCanExecuteChanged();
         }
 
         // Late callback guard
@@ -462,6 +561,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     public void CancelCurrentOperation()
     {
         if (!CanCancel) return;
+        Interlocked.Increment(ref _currentOperationGeneration);
         _operationCts?.Cancel();
         ResultIsCancelled = true;
         ResultMessage = "Операция отменена пользователем.";
@@ -472,6 +572,13 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     // ─── Sensitive data ────────────────────────────────────────────────────────
     public void ClearSensitiveData()
     {
+        Interlocked.Increment(ref _currentOperationGeneration);
+        _operationCts?.Cancel();
+        SetShareCode(null);
+        InternetChoices = [];
+        InternetSelected = null;
+        if (IsOperationActive)
+            SetState(SyncUiState.Idle, string.Empty, 0);
         IsScannerVisible = false;
         PeerPairingCode = string.Empty;
         ClearReceiverPairingSecret();
@@ -547,7 +654,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
 
     private void RelayNetworkStatus(string status)
     {
-        if (!IsOperationActive) return;
+        if (!IsOperationActive || _internetInProgress) return;
         StatusMessage = status;
         if (status.Contains("Проверка аутентификации") || status.Contains("Выполнение аутентификации"))
         {
@@ -564,6 +671,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     {
         ((AsyncRelayCommand)StartSyncCommand).RaiseCanExecuteChanged();
         ((AsyncRelayCommand)StartSendCommand).RaiseCanExecuteChanged();
+        ((AsyncRelayCommand)CreateInternetCodeCommand).RaiseCanExecuteChanged();
         ((RelayCommand)CancelSyncCommand).RaiseCanExecuteChanged();
     }
 

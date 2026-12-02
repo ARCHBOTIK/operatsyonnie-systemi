@@ -2,6 +2,7 @@
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:vm="clr-namespace:SecurePassword.ViewModels.Sync"
+             xmlns:transfer="clr-namespace:SecurePassword"
              xmlns:converters="clr-namespace:SecurePassword.Converters"
              x:Class="SecurePassword.Views.Sync.SyncPage"
              x:DataType="vm:SyncViewModel"
@@ -29,8 +30,22 @@
                 <Border Style="{StaticResource GlassCardStyle}">
                     <VerticalStackLayout Spacing="5">
                         <Label Text="Передать защищённое хранилище" Style="{StaticResource SectionHeaderStyle}" />
-                        <Label Text="Отсканируйте QR получателя или укажите данные вручную. Передача выполняется через существующее SPP1-сопряжение."
+                        <Label Text="Отсканируйте QR получателя или укажите данные вручную. Оба устройства должны быть в одной локальной сети."
                                Style="{StaticResource HintLabelStyle}" />
+                    </VerticalStackLayout>
+                </Border>
+
+                <Border Style="{StaticResource GlassCardStyle}" IsVisible="{Binding IsInternetEnabled}">
+                    <VerticalStackLayout Spacing="8">
+                        <Label Text="Через интернет" Style="{StaticResource SectionHeaderStyle}" />
+                        <Label Text="Выберите одну запись. Код действует до 10 минут. Кто получит код, сможет открыть запись." Style="{StaticResource HintLabelStyle}" />
+                        <Picker Title="Выберите запись" ItemsSource="{Binding InternetChoices}"
+                                ItemDisplayBinding="{Binding DisplayName, x:DataType=transfer:InternetEntryChoice}"
+                                SelectedItem="{Binding InternetSelected}" IsEnabled="{Binding CanStart}" />
+                        <Button Text="Создать одноразовый код" Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding CreateInternetCodeCommand}" />
+                        <Button Text="Поделиться кодом" Style="{StaticResource PrimaryButtonStyle}"
+                                IsVisible="{Binding HasShareCode}" Clicked="OnShareInternetCodeClicked" />
                     </VerticalStackLayout>
                 </Border>
 

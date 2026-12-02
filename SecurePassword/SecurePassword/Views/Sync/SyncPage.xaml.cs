@@ -136,6 +136,31 @@ public partial class SyncPage : ContentPage
     }
 #endif
 
+    protected override void OnAppearing()
+    {
+        base.OnAppearing();
+        _viewModel.RefreshVaultState();
+    }
+
+    private async void OnShareInternetCodeClicked(object? sender, EventArgs e)
+    {
+        string? code = _viewModel.GetShareCode();
+        if (code is null)
+        {
+            await DisplayAlertAsync("Код истёк", "Создайте новый код для этой записи.", "OK");
+            return;
+        }
+
+        try
+        {
+            await Share.Default.RequestAsync(new ShareTextRequest { Text = code, Title = "Код Secure Password" });
+        }
+        catch (Exception)
+        {
+            await DisplayAlertAsync("Не удалось поделиться", "На этом устройстве отправка через системное меню недоступна.", "OK");
+        }
+    }
+
     protected override void OnDisappearing()
     {
         base.OnDisappearing();

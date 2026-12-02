@@ -23,6 +23,10 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
 {
     private readonly IImportReceiverService _receiverService;
     private readonly VaultSessionService _vaultSession;
+    private readonly InternetEntryTransfer? _internet;
+    private InternetEntryTransfer.PendingInternetEntry? _pendingInternetEntry;
+    private bool _isGlobalReception;
+    private string _internetCode = string.Empty;
     private readonly Func<PairingSecret> _pairingSecretFactory;
     private readonly ILogger<ImportViewModel>? _logger;
     private ReceiverPairingBootstrap? _receiverBootstrap;
@@ -46,12 +50,14 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         IImportReceiverService receiverService,
         VaultSessionService vaultSession,
         Func<PairingSecret>? pairingSecretFactory = null,
-        ILogger<ImportViewModel>? logger = null)
+        ILogger<ImportViewModel>? logger = null,
+        InternetEntryTransfer? internet = null)
     {
         _receiverService = receiverService ?? throw new ArgumentNullException(nameof(receiverService));
         _vaultSession = vaultSession ?? throw new ArgumentNullException(nameof(vaultSession));
         _pairingSecretFactory = pairingSecretFactory ?? (() => PairingSecret.Generate());
         _logger = logger;
+        _internet = internet;
         _vaultSession.StateChanged += OnSessionStateChanged;
 
         StartReceiverCommand = new AsyncRelayCommand(StartReceiverAsync, () => CanStartReceiver);
@@ -60,6 +66,7 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         ConfirmImportCommand = new RelayCommand(ConfirmImport, () => CanConfirmImport);
         RejectImportCommand = new RelayCommand(RejectImport, () => CanConfirmImport);
 
+        ReceiveInternetCommand = new AsyncRelayCommand(ReceiveInternetAsync, () => CanReceiveInternet);
         HasLocalVault = _receiverService.LocalVaultExists();
     }
 
@@ -68,6 +75,76 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
     public ICommand CancelReceiverCommand { get; }
     public ICommand ConfirmImportCommand { get; }
     public ICommand RejectImportCommand { get; }
+    public ICommand ReceiveInternetCommand { get; }
+    public bool IsInternetEnabled => _internet?.IsConfigured == true;
+    public bool CanReceiveInternet => IsInternetEnabled && CanStartReceiver &&
+        InternetTransferClient.IsTransferCode(InternetCode.Trim());
+    public bool IsGlobalReception => _isGlobalReception;
+    public bool IsInternetWaiting => _isGlobalReception && IsWaitingForSender;
+    public bool IsLocalConfirmation => IsAwaitingConfirmation && !_isGlobalReception;
+    public bool IsInternetConfirmation => IsAwaitingConfirmation && _isGlobalReception;
+    public string InternetCode
+    {
+        get => _internetCode;
+        set
+        {
+            if (SetProperty(ref _internetCode, value ?? string.Empty))
+                RaiseCommandCanExecuteChanged();
+        }
+    }
+
+    private async Task ReceiveInternetAsync()
+    {
+        if (!CanReceiveInternet)
+            return;
+
+        string code = InternetCode.Trim();
+        _vaultSession.RecordActivity();
+        InvalidateActiveSession(rollbackPending: true);
+        _isGlobalReception = true;
+        ErrorMessage = string.Empty;
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        _receiverCts = cts;
+        int generation = ++_generation;
+        StatusMessage = "Получаем и проверяем запись…";
+        UiState = ImportUiState.WaitingForSender;
+        try
+        {
+            var pending = await _internet!.ReceiveAsync(code, cts.Token);
+            if (!IsCurrent(generation) || cts.IsCancellationRequested || !_vaultSession.IsAuthenticated)
+            {
+                pending.Dispose();
+                if (IsCurrent(generation))
+                {
+                    InvalidateActiveSession(rollbackPending: false);
+                    UiState = ImportUiState.Cancelled;
+                    StatusMessage = "Время получения истекло. Попросите новый код.";
+                }
+                return;
+            }
+
+            _pendingInternetEntry = pending;
+            StatusMessage = pending.Label;
+            UiState = ImportUiState.AwaitingConfirmation;
+        }
+        catch (Exception)
+        {
+            if (IsCurrent(generation))
+            {
+                InvalidateActiveSession(rollbackPending: true);
+                UiState = ImportUiState.Failed;
+                ErrorMessage = "Не удалось получить запись. Код мог истечь или уже быть использован. Попросите новый код.";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_receiverCts, cts))
+            {
+                _receiverCts = null;
+                cts.Dispose();
+            }
+        }
+    }
 
     public ImportUiState UiState
     {
@@ -79,6 +156,10 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
                 OnPropertyChanged(nameof(IsWaitingForSender));
                 OnPropertyChanged(nameof(IsAwaitingConfirmation));
                 OnPropertyChanged(nameof(HasActiveQr));
+                OnPropertyChanged(nameof(IsGlobalReception));
+                OnPropertyChanged(nameof(IsInternetWaiting));
+                OnPropertyChanged(nameof(IsLocalConfirmation));
+                OnPropertyChanged(nameof(IsInternetConfirmation));
                 RaiseCommandCanExecuteChanged();
             }
         }
@@ -90,7 +171,7 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
     public bool CanStartReceiver => !_disposed && !IsWaitingForSender && !IsAwaitingConfirmation && _vaultSession.IsAuthenticated;
     public bool CanCreateNewQr => !_disposed && !IsAwaitingConfirmation && _vaultSession.IsAuthenticated;
     public bool CanCancelReceiver => IsWaitingForSender || IsAwaitingConfirmation;
-    public bool CanConfirmImport => IsAwaitingConfirmation && _pendingImport is not null && _vaultSession.IsAuthenticated;
+    public bool CanConfirmImport => IsAwaitingConfirmation && (_pendingImport is not null || _pendingInternetEntry is not null) && _vaultSession.IsAuthenticated;
 
     /// <summary>Raw bootstrap URI used only by the on-device QR generator; never persisted or logged.</summary>
     public string QrPayload
@@ -243,7 +324,32 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
 
     public void ConfirmImport()
     {
-        if (!CanConfirmImport || _pendingImport is null)
+        if (!CanConfirmImport)
+            return;
+
+        if (_pendingInternetEntry is { } pending)
+        {
+            try
+            {
+                pending.Commit();
+                UiState = ImportUiState.Completed;
+                StatusMessage = "Запись добавлена. Остальные записи не изменены.";
+            }
+            catch (Exception)
+            {
+                UiState = ImportUiState.Failed;
+                ErrorMessage = "Запись не удалось сохранить.";
+            }
+            finally
+            {
+                pending.Dispose();
+                _pendingInternetEntry = null;
+                _isGlobalReception = false;
+                RaiseCommandCanExecuteChanged();
+            }
+            return;
+        }
+        if (_pendingImport is null)
             return;
 
         try
@@ -274,6 +380,16 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         if (!CanConfirmImport)
             return;
 
+        if (_pendingInternetEntry is { } pending)
+        {
+            pending.Dispose();
+            _pendingInternetEntry = null;
+            _isGlobalReception = false;
+            UiState = ImportUiState.Cancelled;
+            StatusMessage = "Запись отклонена. Хранилище не изменено.";
+            return;
+        }
+
         if (!TryRollbackPendingImport())
         {
             UiState = ImportUiState.Failed;
@@ -288,7 +404,13 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         RaiseCommandCanExecuteChanged();
     }
 
-    public void ClearSensitiveData() => InvalidateActiveSession(rollbackPending: true);
+    public void ClearSensitiveData()
+    {
+        InvalidateActiveSession(rollbackPending: true);
+        UiState = ImportUiState.Idle;
+        StatusMessage = string.Empty;
+        ErrorMessage = string.Empty;
+    }
 
     private bool IsCurrent(int generation) => !_disposed && generation == _generation;
 
@@ -304,7 +426,11 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         if (rollbackPending)
         {
             TryRollbackPendingImport();
+            _pendingInternetEntry?.Dispose();
+            _pendingInternetEntry = null;
         }
+        _isGlobalReception = false;
+        InternetCode = string.Empty;
 
         QrPayload = string.Empty;
         PairingCode = string.Empty;
@@ -379,6 +505,7 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         ((RelayCommand)CancelReceiverCommand).RaiseCanExecuteChanged();
         ((RelayCommand)ConfirmImportCommand).RaiseCanExecuteChanged();
         ((RelayCommand)RejectImportCommand).RaiseCanExecuteChanged();
+        ((AsyncRelayCommand)ReceiveInternetCommand).RaiseCanExecuteChanged();
     }
 
     public override void Dispose()
