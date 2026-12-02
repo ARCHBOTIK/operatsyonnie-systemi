@@ -83,6 +83,7 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
     public bool IsInternetWaiting => _isGlobalReception && IsWaitingForSender;
     public bool IsLocalConfirmation => IsAwaitingConfirmation && !_isGlobalReception;
     public bool IsInternetConfirmation => IsAwaitingConfirmation && _isGlobalReception;
+    public string InternetConfirmationTitle => _pendingInternetEntry?.IsSnapshot == true ? "Объединить хранилища?" : "Добавить запись?";
     public string InternetCode
     {
         get => _internetCode;
@@ -106,7 +107,7 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         _receiverCts = cts;
         int generation = ++_generation;
-        StatusMessage = "Получаем и проверяем запись…";
+        StatusMessage = "Получаем и проверяем данные…";
         UiState = ImportUiState.WaitingForSender;
         try
         {
@@ -133,7 +134,7 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
             {
                 InvalidateActiveSession(rollbackPending: true);
                 UiState = ImportUiState.Failed;
-                ErrorMessage = "Не удалось получить запись. Код мог истечь или уже быть использован. Попросите новый код.";
+                ErrorMessage = "Не удалось получить данные. Код мог истечь или уже быть использован. Попросите новый код.";
             }
         }
         finally
@@ -154,17 +155,20 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
             if (SetProperty(ref _uiState, value))
             {
                 OnPropertyChanged(nameof(IsWaitingForSender));
+                OnPropertyChanged(nameof(ShowOutcome));
                 OnPropertyChanged(nameof(IsAwaitingConfirmation));
                 OnPropertyChanged(nameof(HasActiveQr));
                 OnPropertyChanged(nameof(IsGlobalReception));
                 OnPropertyChanged(nameof(IsInternetWaiting));
                 OnPropertyChanged(nameof(IsLocalConfirmation));
                 OnPropertyChanged(nameof(IsInternetConfirmation));
+                OnPropertyChanged(nameof(InternetConfirmationTitle));
                 RaiseCommandCanExecuteChanged();
             }
         }
     }
 
+    public bool ShowOutcome => UiState is ImportUiState.Completed or ImportUiState.Cancelled;
     public bool IsWaitingForSender => UiState == ImportUiState.WaitingForSender;
     public bool IsAwaitingConfirmation => UiState == ImportUiState.AwaitingConfirmation;
     public bool HasActiveQr => !string.IsNullOrEmpty(QrPayload) && IsWaitingForSender;
@@ -316,9 +320,12 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         if (!CanCancelReceiver)
             return;
 
+        bool internet = _isGlobalReception;
         InvalidateActiveSession(rollbackPending: true);
         UiState = ImportUiState.Cancelled;
-        StatusMessage = "Импорт отменён. Предыдущий QR-код больше не действует.";
+        StatusMessage = internet
+            ? "Получение отменено. Если код уже использован, попросите новый."
+            : "Импорт отменён. Предыдущий QR-код больше не действует.";
         ErrorMessage = string.Empty;
     }
 
@@ -331,14 +338,18 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
         {
             try
             {
-                pending.Commit();
+                bool snapshot = pending.IsSnapshot;
+                var report = pending.Commit();
+                HasLocalVault = _receiverService.LocalVaultExists();
                 UiState = ImportUiState.Completed;
-                StatusMessage = "Запись добавлена. Остальные записи не изменены.";
+                StatusMessage = snapshot
+                    ? $"Добавлено: {report.Added}. Совпадений пропущено: {report.Skipped}."
+                    : "Запись добавлена. Остальные записи не изменены.";
             }
             catch (Exception)
             {
                 UiState = ImportUiState.Failed;
-                ErrorMessage = "Запись не удалось сохранить.";
+                ErrorMessage = "Не удалось сохранить данные. Если сессия закрылась, войдите снова для восстановления.";
             }
             finally
             {
@@ -386,7 +397,7 @@ public sealed class ImportViewModel : BaseViewModel, ISensitiveViewModel
             _pendingInternetEntry = null;
             _isGlobalReception = false;
             UiState = ImportUiState.Cancelled;
-            StatusMessage = "Запись отклонена. Хранилище не изменено.";
+            StatusMessage = "Данные отклонены. Хранилище не изменено.";
             return;
         }
 

@@ -93,7 +93,8 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
                 SelectMode(SyncTransferMode.Upload);
         });
 
-        CreateInternetCodeCommand = new AsyncRelayCommand(CreateInternetCodeAsync, () => CanCreateInternetCode);
+        CreateInternetCodeCommand = new AsyncRelayCommand(() => CreateInternetCodeAsync(all: false), () => CanCreateInternetCode);
+        CreateAllInternetCodeCommand = new AsyncRelayCommand(() => CreateInternetCodeAsync(all: true), () => CanCreateAllInternetCode);
         InitialiseState();
     }
 
@@ -105,13 +106,19 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     public ICommand CancelSyncCommand { get; }
     public ICommand ToggleManualEntryCommand { get; }
     public ICommand CreateInternetCodeCommand { get; }
+    public ICommand CreateAllInternetCodeCommand { get; }
+    public bool CanCreateAllInternetCode => IsInternetEnabled && CanStart && InternetChoices.Count != 0;
     public bool IsInternetEnabled => _internet?.IsConfigured == true;
     public bool CanCreateInternetCode => IsInternetEnabled && CanStart && InternetSelected is not null;
     public bool HasShareCode => _shareCode is not null;
     public IReadOnlyList<InternetEntryChoice> InternetChoices
     {
         get => _internetChoices;
-        private set => SetProperty(ref _internetChoices, value);
+        private set
+        {
+            if (SetProperty(ref _internetChoices, value))
+                RaiseCommandsCanExecuteChanged();
+        }
     }
     public InternetEntryChoice? InternetSelected
     {
@@ -139,10 +146,11 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
         OnPropertyChanged(nameof(HasShareCode));
     }
 
-    private async Task CreateInternetCodeAsync()
+    private async Task CreateInternetCodeAsync(bool all)
     {
-        if (!CanCreateInternetCode || InternetSelected is not { } choice)
+        if (all ? !CanCreateAllInternetCode : !CanCreateInternetCode)
             return;
+        InternetEntryChoice? choice = InternetSelected;
         _vaultSession.RecordActivity();
         SetShareCode(null);
         ValidationError = string.Empty;
@@ -150,12 +158,14 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         _operationCts = cts;
         _internetInProgress = true;
-        SetState(SyncUiState.Transferring, "Шифруем и отправляем запись…", 0.4);
+        SetState(SyncUiState.Transferring, all ? "Шифруем все записи…" : "Шифруем и отправляем запись…", 0.4);
         try
         {
             // Start the local lifetime before upload so the UI never extends the relay's deadline.
             var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
-            string code = await _internet!.SendAsync(choice, cts.Token);
+            string code = all
+                ? await _internet!.SendAllAsync(cts.Token)
+                : await _internet!.SendAsync(choice!, cts.Token);
             if (generation != _currentOperationGeneration || !_vaultSession.IsAuthenticated || cts.IsCancellationRequested)
                 return;
             _shareCodeDeadline = deadline;
@@ -163,11 +173,17 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
             ApplyResult(new SyncOperationResult { Success = true, Mode = SyncTransferMode.Upload,
                 Message = "Одноразовый код готов. Передайте его только получателю." });
         }
+        catch (InvalidDataException) when (all)
+        {
+            if (generation == _currentOperationGeneration && _vaultSession.IsAuthenticated)
+                ApplyResult(new SyncOperationResult { Mode = SyncTransferMode.Upload,
+                    Message = "Не удалось подготовить все записи. Лимит: 10 000 записей и 8 МиБ в пакете. Уже сохранённые данные не изменены." });
+        }
         catch (Exception)
         {
             if (generation == _currentOperationGeneration && _vaultSession.IsAuthenticated)
                 ApplyResult(new SyncOperationResult { Mode = SyncTransferMode.Upload,
-                    Message = "Не удалось отправить запись. Проверьте подключение и повторите." });
+                    Message = "Не удалось отправить данные. Проверьте подключение и повторите." });
         }
         finally
         {
@@ -209,6 +225,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
             if (SetProperty(ref _uiState, value))
             {
                 OnPropertyChanged(nameof(IsOperationActive));
+                OnPropertyChanged(nameof(CanStart));
                 OnPropertyChanged(nameof(IsIdle));
                 OnPropertyChanged(nameof(IsCompleted));
                 OnPropertyChanged(nameof(IsFailed));
@@ -672,6 +689,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
         ((AsyncRelayCommand)StartSyncCommand).RaiseCanExecuteChanged();
         ((AsyncRelayCommand)StartSendCommand).RaiseCanExecuteChanged();
         ((AsyncRelayCommand)CreateInternetCodeCommand).RaiseCanExecuteChanged();
+        ((AsyncRelayCommand)CreateAllInternetCodeCommand).RaiseCanExecuteChanged();
         ((RelayCommand)CancelSyncCommand).RaiseCanExecuteChanged();
     }
 

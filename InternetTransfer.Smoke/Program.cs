@@ -68,6 +68,97 @@ try
     origin.Session.Lock();
     await Throws<InvalidOperationException>(() => origin.Transfer.SendAsync(choice, default), "cannot send after sender locks");
 
+    origin.Session.MarkAuthenticated();
+    destination.Session.MarkAuthenticated();
+    string destinationRoot = Path.Combine(root, "destination");
+    FileWorker.TestingAppDataDirectory = destinationRoot;
+    try
+    {
+        var date = new DateTime(2020, 5, 6, 12, 0, 0, DateTimeKind.Utc);
+        origin.Passwords.Add(new PasswordEntry { Id = 812, Title = "Shared title", Login = "sample", Password = "changed", CreatedAt = date });
+        origin.Passwords.Save();
+        origin.Cards.Add(new CardEntry { Id = 381, Title = "Fixture", CardHolder = "Synthetic user", CardNumber = "1234" });
+        origin.Cards.Save();
+        origin.Notes.Add(new NoteEntry { Id = 92, Title = "Large note", Content = new string('x', 350_000) });
+        origin.Notes.Save();
+        destination.Passwords.Add(new PasswordEntry { Id = 1, Title = "Shared title", Login = "sample", Password = "previous" });
+        destination.Passwords.Save();
+
+        byte[] keyBefore = File.ReadAllBytes(Path.Combine(destinationRoot, "keys.dat"));
+        string snapshot = await origin.Transfer.SendAllAsync(default);
+        Check(snapshot.StartsWith("sp2.", StringComparison.Ordinal), "full sync invites are versioned separately from legacy single-entry invites");
+        if (args.Length == 0)
+        {
+            string upload = stub.LastBody!;
+            Check(!upload.Contains(snapshot.Split('.')[2]) && !upload.Contains(snapshot.Split('.')[3]) &&
+                  !upload.Contains("Synthetic user") && !upload.Contains("sender-only"), "all-record upload contains only encrypted data and a claim hash");
+        }
+        using (var pending = await destination.Transfer.ReceiveAsync(snapshot, default))
+        {
+            Check(pending.IsSnapshot && pending.Label.Contains("Паролей: 1") && pending.Label.Contains("карт: 1") &&
+                  pending.Label.Contains("заметок: 2") && destination.Cards.getAll().Count() == 0,
+                  "all three entry categories previewed without modification");
+            Check(pending.Commit() == new InternetMergeReport(3, 1), "merge adds new contents and skips an identical local note");
+        }
+
+        Check(destination.Passwords.GetItemById(1)?.Password == "previous" &&
+              destination.Passwords.GetItemById(2)?.Password == "changed" &&
+              destination.Passwords.GetItemById(2)?.CreatedAt == date &&
+              destination.Cards.GetItemById(1)?.CardHolder == "Synthetic user" &&
+              destination.Notes.GetItemById(3)?.Content.Length == 350_000,
+              "password conflict preserved, cards and large notes imported, with original timestamps");
+        Check(File.ReadAllBytes(Path.Combine(destinationRoot, "keys.dat")).SequenceEqual(keyBefore),
+              "receiver master and key file remain unchanged");
+
+        using (var repeated = await destination.Transfer.ReceiveAsync(await origin.Transfer.SendAllAsync(default), default))
+            Check(repeated.Commit() == new InternetMergeReport(0, 4), "repeated full sync is idempotent");
+        await Throws<HttpRequestException>(() => destination.Transfer.ReceiveAsync(snapshot, default), "full sync code cannot be replayed");
+
+        // Ensure all files would have changed, then fail after the second replacement.
+        origin.Passwords.Add(new PasswordEntry { Id = 813, Title = "Rollback password", Password = "fixture" });
+        origin.Cards.Add(new CardEntry { Id = 382, Title = "Rollback card" });
+        origin.Notes.Add(new NoteEntry { Id = 93, Title = "Rollback note", Content = "fixture" });
+        var names = VaultImportTransaction.DataFiles;
+        var before = names.ToDictionary(x => x, x => File.ReadAllBytes(Path.Combine(destinationRoot, x)));
+        using (var pending = await destination.Transfer.ReceiveAsync(await origin.Transfer.SendAllAsync(default), default))
+        {
+            int replaced = 0;
+            VaultImportTransaction.TestingFailPointHook = (_, point, _) =>
+            {
+                if (point == TransactionFailPoint.AfterFileReplaced && ++replaced == 2) throw new IOException("fixture");
+            };
+            try { await Throws<IOException>(() => { pending.Commit(); return Task.CompletedTask; }, "failure inside multi-file commit causes rollback"); }
+            finally { VaultImportTransaction.TestingFailPointHook = null; }
+        }
+        Check(names.All(x => File.ReadAllBytes(Path.Combine(destinationRoot, x)).SequenceEqual(before[x])) &&
+              destination.Passwords.getAll().Count() == 2 && destination.Cards.getAll().Count() == 1 &&
+              destination.Notes.getAll().Count() == 3 && !Directory.EnumerateDirectories(destinationRoot, ".vault-import-*").Any(),
+              "failed bulk import leaves all vault data files and live caches unchanged");
+
+        using (var interrupted = await destination.Transfer.ReceiveAsync(await origin.Transfer.SendAllAsync(default), default))
+        {
+            VaultImportTransaction.TestingFailPointHook = (_, point, name) =>
+            {
+                if (point != TransactionFailPoint.AfterFileReplaced || name != "cards.dat") return;
+                FileWorker.TestingFailPointHook = (_, stage) =>
+                {
+                    if (stage == AtomicWriteStage.BeforeCommit) throw new IOException("defer rollback to next unlock");
+                };
+                throw new IOException("abort commit");
+            };
+            try { await Throws<AggregateException>(() => { interrupted.Commit(); return Task.CompletedTask; }, "failed immediate rollback locks vault"); }
+            finally { FileWorker.TestingFailPointHook = null; VaultImportTransaction.TestingFailPointHook = null; }
+        }
+        Check(!destination.Session.IsAuthenticated && Directory.EnumerateDirectories(destinationRoot, ".vault-import-*").Any(), "crash-recovery journal is retained");
+        destination.Keys.ClearLoadedKey();
+        destination.Keys.LoadKeyFile("receiver-only master test");
+        destination.Session.MarkAuthenticated();
+        Check(names.All(x => File.ReadAllBytes(Path.Combine(destinationRoot, x)).SequenceEqual(before[x])) &&
+              !Directory.EnumerateDirectories(destinationRoot, ".vault-import-*").Any(),
+              "next unlock recovers the complete original vault before reading data");
+    }
+    finally { FileWorker.TestingAppDataDirectory = null; }
+
     if (args.Length == 0)
     {
         string tamper = await client.UploadAsync(Encoding.UTF8.GetBytes("synthetic"), default);
@@ -108,13 +199,15 @@ sealed class TestVault
         Keys.CreateKeyFile(master);
         Session.MarkAuthenticated();
         Notes = new SecureRepository<NoteEntry>(Path.Combine(root, "notes.dat"), Keys);
-        Transfer = new InternetEntryTransfer(client, Session,
-            new SecureRepository<PasswordEntry>(Path.Combine(root, "passwords.dat"), Keys),
-            new SecureRepository<CardEntry>(Path.Combine(root, "cards.dat"), Keys), Notes);
+        Passwords = new SecureRepository<PasswordEntry>(Path.Combine(root, "passwords.dat"), Keys);
+        Cards = new SecureRepository<CardEntry>(Path.Combine(root, "cards.dat"), Keys);
+        Transfer = new InternetEntryTransfer(client, Session, Passwords, Cards, Notes);
     }
     public keyManager Keys { get; }
     public VaultSessionService Session { get; } = new();
     public SecureRepository<NoteEntry> Notes { get; }
+    public SecureRepository<PasswordEntry> Passwords { get; }
+    public SecureRepository<CardEntry> Cards { get; }
     public InternetEntryTransfer Transfer { get; }
 }
 

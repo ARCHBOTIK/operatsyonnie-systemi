@@ -39,7 +39,8 @@ public class SecureRepository<T> where T : IHasID
         try
         {
             byte[] plaintext = EncryptionFunctions.DecryptData(dek, fileBytes);
-            _items = JsonSerializer.Deserialize<List<T>>(plaintext) ?? [];
+            try { _items = JsonSerializer.Deserialize<List<T>>(plaintext) ?? []; }
+            finally { CryptographicOperations.ZeroMemory(plaintext); }
         }
         catch (CryptographicException)
         {
@@ -84,6 +85,26 @@ public class SecureRepository<T> where T : IHasID
         byte[] dek = _keyManager.GetDEK();
         byte[] encryptedData = EncryptionFunctions.EncryptData(dek, plaintext);
         FileWorker.writeFile(encryptedData, _fileName);
+    }
+
+    internal byte[] BuildEncryptedAppend(string expectedFile, IReadOnlyList<T> additions)
+    {
+        EnsureUnlocked();
+        if (!string.Equals(Path.GetFullPath(FileWorker.ResolvePath(_fileName)),
+                           Path.GetFullPath(FileWorker.ResolvePath(expectedFile)),
+                           OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new InvalidOperationException("Vault repository does not match the transaction target.");
+
+        byte[] plaintext = JsonSerializer.SerializeToUtf8Bytes(_items.Concat(additions));
+        try { return EncryptionFunctions.EncryptData(_keyManager.GetDEK(), plaintext); }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
+    }
+
+    internal void InvalidateAfterExternalCommit()
+    {
+        _items = [];
+        _isLoaded = false;
+        _loadedKeyVersion = -1;
     }
 
     public T? GetItemById(int id)

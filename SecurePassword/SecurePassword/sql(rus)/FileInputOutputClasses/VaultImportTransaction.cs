@@ -204,6 +204,81 @@ public sealed class VaultImportTransaction
         TestingFailPointHook?.Invoke(TransactionId, TransactionFailPoint.AfterPrepared, null);
     }
 
+    // Stage only encrypted data generated locally under the receiving vault's key.
+    // The existing journal handles process death in exactly the same way as LAN import.
+    internal void PrepareDataMerge(IReadOnlyDictionary<string, byte[]> encryptedFiles)
+    {
+        if (encryptedFiles.Count == 0 || encryptedFiles.Any(pair =>
+                !DataFiles.Contains(pair.Key, StringComparer.Ordinal) ||
+                pair.Value.Length == 0 || pair.Value.Length > MaxSingleFileSize))
+            throw new InvalidDataException("Invalid merge data files.");
+
+        TestingFailPointHook?.Invoke(TransactionId, TransactionFailPoint.BeforePrepared, null);
+
+        try
+        {
+            Directory.CreateDirectory(_newDir);
+            Directory.CreateDirectory(_backupDir);
+            var records = new List<TransactionFileRecord>();
+            foreach (var (name, data) in encryptedFiles)
+            {
+                string target = FileWorker.ResolvePath(name);
+                var existing = new FileInfo(target);
+                bool existed = existing.Exists;
+                FileWorker.WriteFileAtomically(data, Path.Combine(_newDir, name));
+                if (existed)
+                {
+                    if (existing.Length > MaxSingleFileSize)
+                        throw new InvalidDataException("Local data file exceeds the merge limit.");
+                    using var original = File.OpenRead(target);
+                    using var backup = new FileStream(Path.Combine(_backupDir, name), FileMode.CreateNew,
+                        FileAccess.Write, FileShare.None);
+                    original.CopyTo(backup);
+                    backup.Flush(flushToDisk: true);
+                }
+
+                records.Add(new TransactionFileRecord
+                {
+                    FileName = name,
+                    ExistedBefore = existed,
+                    TargetPath = target,
+                    RelativeNewPath = Path.Combine("new", name),
+                    RelativeBackupPath = Path.Combine("backup", name)
+                });
+            }
+
+            Manifest.Files = records;
+            Manifest.State = TransactionState.Prepared;
+            SaveManifest();
+            TestingFailPointHook?.Invoke(TransactionId, TransactionFailPoint.AfterPrepared, null);
+        }
+        catch
+        {
+            // No target was touched during prepare. Do not copy backups over live data.
+            CleanupTransactionDirectory();
+            throw;
+        }
+    }
+
+    internal void DiscardPreparedDataMerge()
+    {
+        if (Manifest.State != TransactionState.Prepared)
+            throw new InvalidOperationException("Cannot discard an active transaction.");
+        CleanupTransactionDirectory();
+    }
+
+    private static volatile bool _recoveryNeeded;
+
+    internal static void RequireRecoveryBeforeUnlock() => _recoveryNeeded = true;
+
+    internal static void RecoverAfterFailedWrite()
+    {
+        if (!_recoveryNeeded)
+            return;
+        RecoverPendingTransactions();
+        _recoveryNeeded = false;
+    }
+
     public void Commit()
     {
         if (Manifest.State != TransactionState.Prepared)

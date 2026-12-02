@@ -12,6 +12,7 @@
     <Compile Include="../SecurePassword/SecurePassword/VaultSessionService.cs" />
     <Compile Include="../SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/SecureRepository.cs" />
     <Compile Include="../SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/FileWorker.cs" />
+    <Compile Include="../SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/VaultImportTransaction.cs" />
     <Compile Include="../SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/keyManager.cs" />
     <Compile Include="../SecurePassword/SecurePassword/sql(rus)/EncryptionClasses/*.cs" Exclude="../SecurePassword/SecurePassword/sql(rus)/EncryptionClasses/PasswordValidator.cs" />
   </ItemGroup>

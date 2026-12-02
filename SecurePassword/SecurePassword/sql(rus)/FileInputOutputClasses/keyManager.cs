@@ -43,6 +43,7 @@ public class keyManager
 
     public void LoadKeyFile(string password)
     {
+        VaultImportTransaction.RecoverAfterFailedWrite();
         byte[] keyFileBytes = FileWorker.readFile(_keyFilePath);
         ReadKeyFile(keyFileBytes, out byte[] loadedSalt, out byte[] loadedEncryptedDek, out ArgonParameters loadedParameters);
 

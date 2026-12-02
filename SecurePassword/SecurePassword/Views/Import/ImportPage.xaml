@@ -36,7 +36,7 @@
                         <Label Text="Вставьте одноразовый код от отправителя. Мастер-пароль отправителя не нужен." Style="{StaticResource HintLabelStyle}" />
                         <Entry Placeholder="Одноразовый код" Text="{Binding InternetCode}" IsPassword="True"
                                IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" MaxLength="200" />
-                        <Button Text="Получить запись" Command="{Binding ReceiveInternetCommand}" Style="{StaticResource SecondaryButtonStyle}" />
+                        <Button Text="Получить данные" Command="{Binding ReceiveInternetCommand}" Style="{StaticResource SecondaryButtonStyle}" />
                         <Button Text="Отменить" IsVisible="{Binding IsInternetWaiting}"
                                 Command="{Binding CancelReceiverCommand}" Style="{StaticResource SecondaryButtonStyle}" />
                     </VerticalStackLayout>
@@ -44,10 +44,10 @@
 
                 <Border Style="{StaticResource GlassCardStyle}" IsVisible="{Binding IsInternetConfirmation}">
                     <VerticalStackLayout Spacing="8">
-                        <Label Text="Добавить запись?" Style="{StaticResource SectionHeaderStyle}" />
+                        <Label Text="{Binding InternetConfirmationTitle}" Style="{StaticResource SectionHeaderStyle}" />
                         <Label Text="{Binding StatusMessage}" Style="{StaticResource HintLabelStyle}" />
-                        <Label Text="Запись будет добавлена в ваше хранилище. Остальные записи не изменятся." Style="{StaticResource HintLabelStyle}" />
-                        <Button Text="Добавить запись" Command="{Binding ConfirmImportCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+                        <Label Text="Полученные данные будут добавлены в ваше хранилище без удаления или замены существующих записей." Style="{StaticResource HintLabelStyle}" />
+                        <Button Text="Подтвердить" Command="{Binding ConfirmImportCommand}" Style="{StaticResource PrimaryButtonStyle}" />
                         <Button Text="Отклонить" Command="{Binding RejectImportCommand}" Style="{StaticResource SecondaryButtonStyle}" />
                     </VerticalStackLayout>
                 </Border>
@@ -78,7 +78,7 @@
 
                 <Border IsVisible="{Binding HasLocalVault}" BackgroundColor="#FFF7E6" Stroke="#FADFA1" StrokeThickness="1"
                         StrokeShape="RoundRectangle 12" Padding="14,10">
-                    <Label Text="Импорт заменит текущее локальное хранилище." TextColor="#9A6700" FontSize="13"
+                    <Label Text="Только импорт через QR локальной сети заменяет текущее хранилище." TextColor="#9A6700" FontSize="13"
                            AutomationProperties.Name="Предупреждение о замене хранилища" />
                 </Border>
 
@@ -89,6 +89,10 @@
                 </Border>
 
                 <Border IsVisible="{Binding IsWaitingForSender}" Style="{StaticResource GlassCardStyle}">
+                    <Label Text="{Binding StatusMessage}" Style="{StaticResource HintLabelStyle}" />
+                </Border>
+
+                <Border IsVisible="{Binding ShowOutcome}" Style="{StaticResource GlassCardStyle}">
                     <Label Text="{Binding StatusMessage}" Style="{StaticResource HintLabelStyle}" />
                 </Border>
 

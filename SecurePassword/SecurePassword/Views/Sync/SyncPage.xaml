@@ -38,11 +38,13 @@
                 <Border Style="{StaticResource GlassCardStyle}" IsVisible="{Binding IsInternetEnabled}">
                     <VerticalStackLayout Spacing="8">
                         <Label Text="Через интернет" Style="{StaticResource SectionHeaderStyle}" />
-                        <Label Text="Выберите одну запись. Код действует до 10 минут. Кто получит код, сможет открыть запись." Style="{StaticResource HintLabelStyle}" />
+                        <Label Text="Отправьте все записи для объединения хранилищ или выберите одну. Код действует до 10 минут. Передавайте его только получателю." Style="{StaticResource HintLabelStyle}" />
+                        <Button Text="Отправить все записи" Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding CreateAllInternetCodeCommand}" />
                         <Picker Title="Выберите запись" ItemsSource="{Binding InternetChoices}"
                                 ItemDisplayBinding="{Binding DisplayName, x:DataType=transfer:InternetEntryChoice}"
                                 SelectedItem="{Binding InternetSelected}" IsEnabled="{Binding CanStart}" />
-                        <Button Text="Создать одноразовый код" Style="{StaticResource SecondaryButtonStyle}"
+                        <Button Text="Отправить выбранную запись" Style="{StaticResource SecondaryButtonStyle}"
                                 Command="{Binding CreateInternetCodeCommand}" />
                         <Button Text="Поделиться кодом" Style="{StaticResource PrimaryButtonStyle}"
                                 IsVisible="{Binding HasShareCode}" Clicked="OnShareInternetCodeClicked" />
