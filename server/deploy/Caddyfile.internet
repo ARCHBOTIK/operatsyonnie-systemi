@@ -1,0 +1,8 @@
+{
+	admin off
+	auto_https off
+}
+import /etc/caddy/transfer-routes
+http://:8081 {
+	import transfer-routes
+}

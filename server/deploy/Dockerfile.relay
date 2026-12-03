@@ -1,0 +1,8 @@
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE}
+WORKDIR /app
+RUN install -d -o node -g node -m 0700 /data
+COPY relay.mjs .
+USER node
+ENV RELAY_LISTEN=0.0.0.0 RELAY_PORT=8080 RELAY_DATABASE=/data/relay.sqlite
+CMD ["node","relay.mjs"]

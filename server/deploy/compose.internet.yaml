@@ -1,0 +1,31 @@
+services:
+  internet:
+    profiles: [internet]
+    build:
+      context: .
+      dockerfile: Dockerfile.proxy
+      args:
+        CADDY_IMAGE: ${CADDY_IMAGE:?Set a pinned Caddy image digest}
+    depends_on:
+      relay:
+        condition: service_healthy
+    networks: [backend, ingress]
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - target: 8081
+        published: "18081"
+        host_ip: 127.0.0.1
+        protocol: tcp
+    volumes:
+      - ./Caddyfile.internet:/etc/caddy/Caddyfile:ro
+      - ./transfer-routes:/etc/caddy/transfer-routes:ro
+      - internet-state:/data
+      - internet-config:/config
+networks:
+  ingress:
+volumes:
+  internet-state:
+  internet-config:

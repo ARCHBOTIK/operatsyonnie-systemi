@@ -1,0 +1,12 @@
+(transfer-routes) {
+	@public path /health /api/v1/transfers /api/v1/transfers/*/claim
+	handle @public {
+		request_body {
+			max_size 23MB
+		}
+		reverse_proxy relay:8080
+	}
+	handle {
+		respond 404
+	}
+}

@@ -1,0 +1,33 @@
+services:
+  lan:
+    profiles: [lan]
+    build:
+      context: .
+      dockerfile: Dockerfile.proxy
+      args:
+        CADDY_IMAGE: ${CADDY_IMAGE:?Set a pinned Caddy image digest}
+    depends_on:
+      relay:
+        condition: service_healthy
+    networks: [backend, ingress]
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      LAN_RELAY_NAME: ${LAN_RELAY_NAME:?Set reviewed local DNS name}
+    ports:
+      - target: 8443
+        published: "8443"
+        host_ip: ${LAN_BIND_IP:?Set an explicit private IPv4 interface}
+        protocol: tcp
+    volumes:
+      - ./Caddyfile.lan:/etc/caddy/Caddyfile:ro
+      - ./transfer-routes:/etc/caddy/transfer-routes:ro
+      - lan-ca:/data
+      - lan-config:/config
+networks:
+  ingress:
+volumes:
+  lan-ca:
+  lan-config:

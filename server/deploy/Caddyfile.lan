@@ -1,0 +1,9 @@
+{
+	admin off
+	auto_https disable_redirects
+}
+import /etc/caddy/transfer-routes
+https://{$LAN_RELAY_NAME}:8443 {
+	tls internal
+	import transfer-routes
+}

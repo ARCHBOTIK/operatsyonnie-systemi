@@ -1,0 +1,23 @@
+services:
+  relay:
+    build:
+      context: ${PILOT_RELAY_ROOT:?Set exact pilot server path}
+      dockerfile: ${DEPLOY_FILES:?Set absolute reviewed deploy path}/Dockerfile.relay
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:?Set a pinned Node image digest}
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [backend]
+    volumes: [relay-state:/data]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 20s
+      timeout: 4s
+      retries: 5
+networks:
+  backend:
+    internal: true
+volumes:
+  relay-state:
