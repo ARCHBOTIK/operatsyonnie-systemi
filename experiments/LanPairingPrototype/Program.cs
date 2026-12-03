@@ -22,6 +22,7 @@ using var otherKey = ECDsa.Create();
 using var leaf = Certificate(leafKey,root);
 using var other = Certificate(otherKey,root);
 byte[] pin = LanPairing.Fingerprint(leaf);
+await LanOnlyChecks.Run(root, pin);
 string encoded = Convert.ToHexString(pin);
 Reject(()=>LanPairing.ParseApprovedInvitation("https://192.168.0.9",encoded,false));
 Reject(()=>LanPairing.ParseApprovedInvitation("https://192.168.0.9","not-a-pin",true));
