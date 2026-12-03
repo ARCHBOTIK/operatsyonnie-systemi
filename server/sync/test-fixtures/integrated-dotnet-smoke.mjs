@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {access, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -67,6 +67,42 @@ try {
       nonces.add(nonce);
     }
     console.log('PASS: encrypted create/edit, queued conflicts, resolution, tombstone, replay and auth revocation; six ciphertext events in persistent server storage');
+
+    // Fresh vault for the recovery scenario, so the first process has its own
+    // independent epoch key and an empty write history.
+    const crashVault = randomUUID(), crashDevice = randomUUID();
+    authority.registerVerifiedDevice(crashVault,crashDevice,{rights,keyEpoch:1});
+    const crashToken = authority.mintForVerifiedDevice(crashVault,crashDevice,{rights});
+    const context = {
+      origin:`http://127.0.0.1:${server.address().port}`, vault:crashVault, tokenA:crashToken
+    };
+    const spool = join(fixtureDir,'pending.json');
+    await recoveryChild('stage-recovery',41,'');
+    assert.doesNotMatch(await readFile(spool,'utf8'),/synthetic-crash-recovery|master.password/i);
+    const events = db.prepare('select body from events where vault=?');
+    const before = events.all(crashVault);
+    assert.equal(before.length,1);
+    await recoveryChild('resume-recovery',0,'PASS recovery ciphertext replay');
+    assert.deepEqual(events.all(crashVault),before);
+    await assert.rejects(access(spool), { code:'ENOENT' });
+    console.log('PASS: client restart retried one durable ciphertext batch without re-encryption or duplicate events');
+
+    async function recoveryChild(mode, exit, expectedOutput) {
+      const job = spawn('dotnet',[clientDll,mode,spool],{stdio:['pipe','pipe','inherit']});
+      const completion = once(job,'close');
+      const kill = setTimeout(()=>job.kill(),15000);
+      try {
+        job.stdin.on('error',()=>{});
+        job.stdin.end(JSON.stringify(context)+'\n');
+        let output = '';
+        for await (const chunk of job.stdout) output += chunk;
+        assert.deepEqual(await completion,[exit,null]);
+        assert.equal(output.trim(),expectedOutput);
+      } finally {
+        clearTimeout(kill);
+        if (job.exitCode === null && job.signalCode === null) job.kill();
+      }
+    }
   } finally { db.close(); }
 } finally {
   clearTimeout(watchdog);

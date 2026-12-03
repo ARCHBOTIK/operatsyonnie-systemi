@@ -9,6 +9,35 @@ var settings = JsonSerializer.Deserialize<Settings>(await Console.In.ReadLineAsy
     ?? throw new InvalidOperationException("Missing test context."), options)!;
 var loopback = new Uri(settings.Origin);
 Check(loopback.Scheme == "http" && loopback.Host == "127.0.0.1", "fixture only permits IPv4 loopback");
+if (args is ["stage-recovery", var stagePath])
+{
+    // Test-only process: manufacture a synthetic encrypted write, submit, then
+    // behave as if killed after commit but before accepting the response.
+    var fixtureKey = RandomNumberGenerator.GetBytes(32);
+    try
+    {
+        using var writerClient = new Client(loopback, settings.Vault, settings.TokenA, fixtureKey, 1, options);
+        writerClient.Edit(Guid.NewGuid(), "note", "create", "synthetic-crash-recovery");
+        var queued = writerClient.SnapshotPending();
+        RecoverySpool.Save(stagePath, queued, options);
+        await writerClient.SendSaved(queued);
+        Environment.Exit(41);
+    }
+    finally { CryptographicOperations.ZeroMemory(fixtureKey); }
+}
+if (args is ["resume-recovery", var resumePath])
+{
+    // No writer and no vault key in the restarted process: resend exact wire
+    // bytes and idempotency key before deleting the durable test file.
+    var queued = RecoverySpool.Load(resumePath, options);
+    using var replayClient = new Client(loopback, settings.Vault, settings.TokenA, [], 0, options);
+    await replayClient.SendSaved(queued);
+    File.Delete(resumePath);
+    Console.WriteLine("PASS recovery ciphertext replay");
+    return;
+}
+if (args.Length != 0) throw new InvalidOperationException("Unknown test command.");
+
 var epochKey = RandomNumberGenerator.GetBytes(32);
 try
 {
@@ -136,21 +165,36 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
+    public QueuedBatch SnapshotPending()
+    {
+        if (pending.Count == 0) throw new InvalidOperationException("No queued operations.");
+        return new(Guid.NewGuid(), JsonSerializer.SerializeToUtf8Bytes(
+            new { schemaVersion = 1, changes = pending.ToArray() }, json), pending.Select(x => x.OperationId).ToArray());
+    }
+
+    public async Task SendSaved(QueuedBatch batch)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, PathFor("changes"));
+        request.Headers.Authorization = new("Bearer", token);
+        request.Headers.Add("X-SecurePassword-Client-Version", "1.2.0");
+        request.Headers.Add("Idempotency-Key", batch.BatchId.ToString("D"));
+        request.Content = new ByteArrayContent(batch.WireBody);
+        request.Content.Headers.ContentType = new("application/json");
+        using var result = await http.SendAsync(request);
+        result.EnsureSuccessStatusCode();
+        var receipt = await result.Content.ReadFromJsonAsync<Receipt>(json);
+        if (receipt?.BatchId != batch.BatchId || !receipt.AcceptedOperationIds.SequenceEqual(batch.Operations))
+            throw new InvalidDataException("Incorrect receipt.");
+    }
+
     public async Task<int> Push(bool replayBeforeAccept = false)
     {
         if (pending.Count == 0) return 0;
-        var batch = Guid.NewGuid();
-        var sent = pending.ToArray();
-        for (int i = 0; i < (replayBeforeAccept ? 2 : 1); ++i)
-        {
-            using var result = await Call(HttpMethod.Post, "changes", batch, new { schemaVersion = 1, changes = sent });
-            result.EnsureSuccessStatusCode();
-            var receipt = await result.Content.ReadFromJsonAsync<Receipt>(json);
-            if (receipt?.BatchId != batch || !receipt.AcceptedOperationIds.SequenceEqual(sent.Select(x => x.OperationId)))
-                throw new InvalidDataException("Incorrect receipt.");
-        }
+        var batch = SnapshotPending();
+        await SendSaved(batch);
+        if (replayBeforeAccept) await SendSaved(batch);
         pending.Clear();
-        return sent.Length;
+        return batch.Operations.Length;
     }
 
     private async Task<PullPage> ReadPage()
