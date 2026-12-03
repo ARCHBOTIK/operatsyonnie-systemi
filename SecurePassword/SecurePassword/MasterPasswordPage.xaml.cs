@@ -1,5 +1,6 @@
 using System.IO;
 using SecurePassword.Navigation;
+using SecurePassword.Views.Setup;
 #if WINDOWS
 using System.Runtime.InteropServices;
 #endif
@@ -46,6 +47,8 @@ public partial class MasterPasswordPage : ContentPage
         _tcpBridge = tcpBridge ?? throw new ArgumentNullException(nameof(tcpBridge));
         _rootNavigator = rootNavigator ?? throw new ArgumentNullException(nameof(rootNavigator));
 
+        StorageModePicker.ItemsSource = StorageSetup.Options.ToArray();
+        UpdateStorageChoice();
         UpdateImportHint();
     }
 
@@ -80,6 +83,7 @@ public partial class MasterPasswordPage : ContentPage
         _activeReceiverBootstrap = null;
         ClearReceiverBootstrapDisplay();
         ClearPasswordFields();
+        StorageModePicker.SelectedIndex = -1;
     }
 
     private string KeyFilePath => Path.Combine(FileSystem.AppDataDirectory, KeyFileName);
@@ -310,9 +314,42 @@ public partial class MasterPasswordPage : ContentPage
         await TryCreateAsync();
     }
 
+    private void OnStorageChoiceChanged(object? sender, EventArgs e) => UpdateStorageChoice();
+
+    private void OnCancelStorageChoice(object? sender, EventArgs e)
+    {
+        StorageModePicker.SelectedIndex = -1;
+        StorageModePicker.Focus();
+    }
+
+    private void UpdateStorageChoice()
+    {
+        // SelectedIndexChanged can fire while InitializeComponent is still creating elements.
+        if (StorageModeDescription is null || StorageModeAction is null
+            || CreateVaultButton is null || CancelStorageChoice is null) return;
+
+        var choice = StorageModePicker.SelectedItem as StorageOption;
+        StorageModeDescription.Text = choice?.Description ?? "Выбор можно изменить до создания хранилища.";
+        StorageModeAction.Text = choice?.Choice switch
+        {
+            StorageChoice.Local => "Продолжите создание локального хранилища.",
+            StorageChoice.DirectLan => "Чтобы принять существующие записи, откройте отдельный раздел импорта.",
+            null => "Сначала выберите способ хранения.",
+            _ => "Подключение пока недоступно. Выберите локальное хранилище или сбросьте выбор."
+        };
+        CancelStorageChoice.IsVisible = choice is not null;
+        CreateVaultButton.IsEnabled = choice?.CanCreateHere == true;
+    }
+
     private async Task TryCreateAsync()
     {
         ClearStatus();
+        if (_mode != MasterPasswordMode.Create
+            || StorageModePicker.SelectedItem is not StorageOption { CanCreateHere: true })
+        {
+            ShowError("Для создания выберите «На этом устройстве».");
+            return;
+        }
 
         string password = CreatePasswordEntry.Text ?? string.Empty;
         string confirm = CreateConfirmEntry.Text ?? string.Empty;
