@@ -44,7 +44,7 @@ var projectedCard = VaultListItemViewModel.FromCard(card);
 Check(!projectedCard.SearchText.Contains(card.CardNumber) && !projectedCard.SearchText.Contains(card.Cvv)
     && projectedCard.Subtitle.EndsWith("9876"),"card model preserves masking");
 _ = ServiceImageGenerator.GetServiceIconSource("Warmup","Warmup");
-foreach(int n in new[]{1,1000,5000})
+foreach(int n in new[]{1,1000,5000,10000})
 {
     var data=Enumerable.Range(0,n).Select(i => (i%3) switch
     {

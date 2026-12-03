@@ -33,6 +33,7 @@ async function createFixture(t) {
 
 for(const count of [0,1,1000,5000,10000])test(`matrix ${count}: distinct test devices observe exact revisions on loopback`,async t=>{
   const f=await createFixture(t);
+  const cpu=process.cpuUsage();
   const started=performance.now();
   for(let offset=0;offset<count;offset+=100){
     const changes=Array.from({length:Math.min(count-offset,100)},(_,n)=>body(n+offset));
@@ -49,7 +50,9 @@ for(const count of [0,1,1000,5000,10000])test(`matrix ${count}: distinct test de
     cursor=page.cursor;
   }
   assert.equal(seen,count);
-  t.diagnostic(`HTTP loopback time ms=${Math.round(performance.now()-started)} (no app rendering)`);
+  const used=process.cpuUsage(cpu);
+  t.diagnostic('PERF '+JSON.stringify({rows:count, elapsedMs:performance.now()-started,
+    cpuMs:(used.user+used.system)/1000, processPeakRssKiB:process.resourceUsage().maxRSS}));
 });
 test('two fixture identities see competing revisions; revoked identity then has no read or write access',async t=>{
   const f=await createFixture(t);
