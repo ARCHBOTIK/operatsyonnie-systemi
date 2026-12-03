@@ -46,8 +46,10 @@ public sealed class VaultViewModel : BaseViewModel, ISensitiveViewModel
     public Func<Task>? NavigateToAddItemAction { get; set; }
     public Func<Task>? RequestLockAction { get; set; }
 
-    public ObservableCollection<VaultListItemViewModel> DisplayedItems { get; } = [];
-    public ObservableCollection<VaultGroupViewModel> GroupedItems { get; } = [];
+    private readonly ProjectionCollection<VaultListItemViewModel> _displayed = new();
+    private readonly ProjectionCollection<VaultGroupViewModel> _grouped = new();
+    public ObservableCollection<VaultListItemViewModel> DisplayedItems => _displayed;
+    public ObservableCollection<VaultGroupViewModel> GroupedItems => _grouped;
 
     public VaultViewModel(
         SecureRepository<PasswordEntry> passwordRepository,
@@ -391,34 +393,41 @@ public sealed class VaultViewModel : BaseViewModel, ISensitiveViewModel
         {
             FilteredCount = items.Count;
 
-            DisplayedItems.Clear();
+            _displayed.ReplaceSnapshot(items);
+            var groups = new List<VaultGroupViewModel>(3);
+            var passwordGroupItems = new List<VaultListItemViewModel>();
+            var cardGroupItems = new List<VaultListItemViewModel>();
+            var noteGroupItems = new List<VaultListItemViewModel>();
             foreach (var item in items)
-                DisplayedItems.Add(item);
-
-            // Grouping for category views
-            GroupedItems.Clear();
-
-            var passwordGroupItems = items.Where(i => i.Type == VaultItemType.Password).ToList();
-            var cardGroupItems = items.Where(i => i.Type == VaultItemType.Card).ToList();
-            var noteGroupItems = items.Where(i => i.Type == VaultItemType.Note).ToList();
+            {
+                switch (item.Type)
+                {
+                    case VaultItemType.Password: passwordGroupItems.Add(item); break;
+                    case VaultItemType.Card: cardGroupItems.Add(item); break;
+                    case VaultItemType.Note: noteGroupItems.Add(item); break;
+                }
+            }
 
             if (passwordGroupItems.Count > 0 || _activeFilter is "all" or "password")
             {
-                GroupedItems.Add(new VaultGroupViewModel(
+                groups.Add(new VaultGroupViewModel(
                     "passwords", "Логины", "🔑", "icon_login.svg", passwordGroupItems));
             }
 
             if (cardGroupItems.Count > 0 || _activeFilter is "all" or "card")
             {
-                GroupedItems.Add(new VaultGroupViewModel(
+                groups.Add(new VaultGroupViewModel(
                     "cards", "Банковские карты", "💳", "icon_card.svg", cardGroupItems));
             }
 
             if (noteGroupItems.Count > 0 || _activeFilter is "all" or "note")
             {
-                GroupedItems.Add(new VaultGroupViewModel(
+                groups.Add(new VaultGroupViewModel(
                     "notes", "Защищённые заметки", "📝", "icon_note.svg", noteGroupItems));
             }
+            if (_grouped.Count != groups.Count ||
+                !_grouped.Zip(groups).All(x => x.First.Key == x.Second.Key && x.First.SequenceEqual(x.Second)))
+                _grouped.ReplaceSnapshot(groups);
         }
 
         try

@@ -19,7 +19,7 @@
             <Grid ColumnDefinitions="*,Auto">
                 <Label Text="Передать данные" Style="{StaticResource HeaderTitleStyle}" VerticalOptions="Center" />
                 <Button Grid.Column="1" Text="&#x2715;" FontSize="16" FontAttributes="Bold"
-                        Style="{StaticResource SecondaryButtonStyle}" HeightRequest="40" WidthRequest="40" Padding="0"
+                        Style="{StaticResource SecondaryButtonStyle}" MinimumHeightRequest="48" MinimumWidthRequest="48" Padding="0"
                         Clicked="OnCloseClicked" AutomationProperties.Name="Закрыть экран передачи" />
             </Grid>
         </Border>

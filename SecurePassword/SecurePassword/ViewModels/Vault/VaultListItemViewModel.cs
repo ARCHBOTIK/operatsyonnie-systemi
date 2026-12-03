@@ -42,7 +42,6 @@ public sealed class VaultListItemViewModel : BaseViewModel
             : login;
 
         string searchText = string.Join(" ", title, login, serviceName).ToLowerInvariant();
-        string iconSource = ServiceImageGenerator.GetServiceIconSource(serviceName, title);
 
         return new VaultListItemViewModel
         {
@@ -50,7 +49,7 @@ public sealed class VaultListItemViewModel : BaseViewModel
             Type = VaultItemType.Password,
             Title = title,
             Subtitle = subtitle,
-            IconSource = iconSource,
+            IconSource = "icon_login.svg",
             SearchText = searchText,
             TypeDisplayName = "Пароль",
             TypeBadgeColor = "#19A38C",
