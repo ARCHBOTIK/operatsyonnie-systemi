@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { UUID } from './store.mjs';
 
@@ -13,7 +14,12 @@ const requireAccess = ok => { if (!ok) throw new AccessError('access_denied'); }
 const requireInput = ok => { if (!ok) throw new AccessError('invalid_request'); };
 
 // Separate opt-in catalog. No key material or plaintext from a vault is accepted here.
-export function openWorkspaceAccess({database=':memory:'}={}) {
+const digestInvite = token => createHash('sha256').update(token,'ascii').digest();
+const validSession = value => validId(value?.subject) && validId(value?.device);
+const inviteTokenSyntax = /^[A-Za-z0-9_-]{43}$/;
+const maxInviteTTL = 10*60_000;
+
+export function openWorkspaceAccess({database=':memory:',now=Date.now}={}) {
   const db = new DatabaseSync(database);
   db.exec(`
     PRAGMA foreign_keys=ON;
@@ -23,6 +29,11 @@ export function openWorkspaceAccess({database=':memory:'}={}) {
     CREATE TABLE IF NOT EXISTS members (
       vault TEXT NOT NULL REFERENCES workspaces(id), subject TEXT NOT NULL, role TEXT NOT NULL
       CHECK(role IN('editor','viewer')), PRIMARY KEY(vault,subject));
+    CREATE TABLE IF NOT EXISTS invites (
+      vault TEXT NOT NULL REFERENCES workspaces(id), id TEXT NOT NULL, token_hash BLOB UNIQUE NOT NULL,
+      subject TEXT NOT NULL, device TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('editor','viewer')),
+      expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 CHECK(used IN(0,1)),
+      revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN(0,1)), PRIMARY KEY(vault,id));
     CREATE TABLE IF NOT EXISTS collections (
       vault TEXT NOT NULL REFERENCES workspaces(id), id TEXT NOT NULL,
       restricted INTEGER NOT NULL CHECK(restricted IN(0,1)), PRIMARY KEY(vault,id));
@@ -86,6 +97,41 @@ export function openWorkspaceAccess({database=':memory:'}={}) {
       return transaction(()=>{
         requireAccess(role(owner,vault)==='owner' && ws.get(vault).kind==='shared');
         query('INSERT INTO members VALUES(?,?,?)').run(vault,subject,newRole);
+      });
+    },
+    // Sessions and targets are supplied exclusively by a trusted device verifier.
+    issueInvite(actor,vault,id,target,newRole,ttl=maxInviteTTL) {
+      requireInput(validSession(actor) && validSession(target) && validId(id) && roles.has(newRole)
+        && Number.isSafeInteger(ttl) && ttl>=1_000 && ttl<=maxInviteTTL);
+      return transaction(()=>{
+        requireAccess(role(actor.subject,vault)==='owner' && ws.get(vault).kind==='shared');
+        requireAccess(!role(target.subject,vault));
+        const instant=now();
+        query('DELETE FROM invites WHERE vault=? AND expires<=?').run(vault,instant);
+        requireAccess(query('SELECT COUNT(*) AS n FROM invites WHERE vault=?').get(vault).n<1000);
+        const token=randomBytes(32).toString('base64url');
+        query('INSERT INTO invites(vault,id,token_hash,subject,device,role,expires) VALUES(?,?,?,?,?,?,?)')
+          .run(vault,id,digestInvite(token),target.subject,target.device,newRole,instant+ttl);
+        return token; // Pass only on the already authenticated channel. Never log.
+      });
+    },
+    declineInvite(actor,vault,id) {
+      requireInput(validSession(actor) && validId(vault) && validId(id));
+      return transaction(()=>{
+        requireAccess(role(actor.subject,vault)==='owner');
+        return query('UPDATE invites SET revoked=1 WHERE vault=? AND id=? AND used=0 AND revoked=0')
+          .run(vault,id).changes===1;
+      });
+    },
+    redeemInvite(actor,vault,token) {
+      requireInput(validSession(actor) && validId(vault) && typeof token==='string' && inviteTokenSyntax.test(token));
+      return transaction(()=>{
+        const row=query('SELECT * FROM invites WHERE vault=? AND token_hash=?').get(vault,digestInvite(token));
+        requireAccess(row && row.subject===actor.subject && row.device===actor.device
+          && !row.used && !row.revoked && row.expires>now() && !role(actor.subject,vault));
+        query('INSERT INTO members VALUES(?,?,?)').run(vault,actor.subject,row.role);
+        query('UPDATE invites SET used=1 WHERE vault=? AND id=?').run(vault,row.id);
+        return row.role;
       });
     },
     createCollection(subject,vault,id,restricted) {
