@@ -1,13 +1,14 @@
 namespace SecurePassword.SyncPrototype;
 
 internal enum Phase { Idle, Queued, Connecting, Syncing, Conflict, Degraded, Unauthorized, Blocked, Completed }
-internal enum Outcome { Accepted, Conflict, Offline, TimedOut, Unauthorized, Blocked, Cancelled }
+internal enum Outcome { Accepted, Conflict, Offline, TimedOut, Unauthorized, Blocked, Cancelled, TlsFailure, ServerFailure }
 
-internal sealed record Snapshot(Phase Phase, int Pending, int Confirmed, long AppliedCursor, bool WorkerActive, string? Reason);
+internal sealed record Snapshot(Phase Phase, int Pending, int Confirmed, long AppliedCursor, bool WorkerActive, string? Reason, DateTimeOffset? LastSuccess = null);
 
-internal sealed class SyncState
+internal sealed class SyncState(TimeProvider? timeProvider = null)
 {
     private readonly object _gate = new();
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private Snapshot _value = new(Phase.Idle, 0, 0, 0, false, null);
     private long _nextGeneration;
     private long? _lease;
@@ -92,7 +93,7 @@ internal sealed class SyncState
                 }
                 int remaining = _value.Pending - confirmed;
                 _value = new(remaining == 0 ? Phase.Completed : Phase.Queued,
-                    remaining, confirmed, appliedCursor.Value, false, null);
+                    remaining, confirmed, appliedCursor.Value, false, null, _clock.GetUtcNow());
                 return true;
             }
             var transition = outcome switch
@@ -100,6 +101,8 @@ internal sealed class SyncState
                 Outcome.Conflict => (Phase.Conflict, "conflict"),
                 Outcome.Offline => (Phase.Degraded, "offline"),
                 Outcome.TimedOut => (Phase.Degraded, "timeout"),
+                Outcome.TlsFailure => (Phase.Blocked, "tls"),
+                Outcome.ServerFailure => (Phase.Degraded, "server"),
                 Outcome.Unauthorized => (Phase.Unauthorized, "authorization_required"),
                 Outcome.Blocked => (Phase.Blocked, "policy_blocked"),
                 Outcome.Cancelled => (Phase.Queued, "cancelled"),

@@ -1,5 +1,6 @@
 using SecurePassword.ViewModels.Settings;
 using SecurePassword.Views.Devices;
+using SecurePassword.Views.Sync;
 
 namespace SecurePassword.Views.Settings;
 
@@ -70,6 +71,22 @@ public partial class SettingsPage : ContentPage
         catch (Exception exception)
         {
             System.Diagnostics.Trace.TraceError("Could not open devices: {0}", exception.GetType().Name);
+        }
+        finally { button.IsEnabled = true; }
+    }
+
+    private async void OnSyncStatusClicked(object? sender, EventArgs e)
+    {
+        if (sender is not Button button) return;
+        button.IsEnabled = false;
+        try
+        {
+            if (Navigation.ModalStack.LastOrDefault() == this)
+                await Navigation.PushModalAsync(new SyncStatusPage());
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.TraceError("Could not open sync status: {0}", exception.GetType().Name);
         }
         finally { button.IsEnabled = true; }
     }

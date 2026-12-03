@@ -5,4 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/SyncState.cs" Link="SyncState.cs" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/SyncStatusText.cs" Link="SyncStatusText.cs" />
+  </ItemGroup>
 </Project>

@@ -163,6 +163,9 @@
                     <Button Text="Устройства" Style="{StaticResource SecondaryButtonStyle}"
                             Clicked="OnDevicesClicked" />
 
+                    <Button Text="Состояние синхронизации" Style="{StaticResource SecondaryButtonStyle}"
+                            Clicked="OnSyncStatusClicked" />
+
                     <!-- Card 5: Send vault -->
                     <Border Style="{StaticResource GlassCardStyle}">
                         <Border.GestureRecognizers>
