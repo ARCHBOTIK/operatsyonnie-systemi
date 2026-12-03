@@ -1,4 +1,5 @@
 using SecurePassword.ViewModels.Settings;
+using SecurePassword.Views.Devices;
 
 namespace SecurePassword.Views.Settings;
 
@@ -55,6 +56,22 @@ public partial class SettingsPage : ContentPage
                 }
             });
         };
+    }
+
+    private async void OnDevicesClicked(object? sender, EventArgs e)
+    {
+        if (sender is not Button button) return;
+        button.IsEnabled = false;
+        try
+        {
+            if (Navigation.ModalStack.LastOrDefault() == this)
+                await Navigation.PushModalAsync(new DevicesPage());
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.TraceError("Could not open devices: {0}", exception.GetType().Name);
+        }
+        finally { button.IsEnabled = true; }
     }
 
     protected override bool OnBackButtonPressed()

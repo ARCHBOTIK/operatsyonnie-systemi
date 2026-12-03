@@ -160,6 +160,9 @@
                         </Grid>
                     </Border>
 
+                    <Button Text="Устройства" Style="{StaticResource SecondaryButtonStyle}"
+                            Clicked="OnDevicesClicked" />
+
                     <!-- Card 5: Send vault -->
                     <Border Style="{StaticResource GlassCardStyle}">
                         <Border.GestureRecognizers>
