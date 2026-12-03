@@ -5,6 +5,10 @@ namespace SecurePassword;
 public class CardEntry : IHasID
 {
     public int Id { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateOnly? SecretDueDate { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? SecretReminderDays { get; set; }
     public byte[]? TitleBytes { get; set; }
     public byte[]? CardNumberBytes { get; set; }
     public byte[]? CardHolderBytes { get; set; }

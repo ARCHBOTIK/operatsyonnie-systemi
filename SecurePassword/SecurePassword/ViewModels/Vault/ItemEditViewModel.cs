@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using System.Windows.Input;
 using Microsoft.Extensions.Logging;
 using SecurePassword.ViewModels.Base;
+using SecurePassword.Security;
 
 
 namespace SecurePassword.ViewModels.Vault;
@@ -131,6 +132,25 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
     public bool CanChangeType => !_isEditMode;
 
     public string PageTitle => _isEditMode ? "Редактирование записи" : "Новая запись";
+    private string _secretDueDateText = string.Empty;
+    private string _secretReminderDaysText = string.Empty;
+    public string SecretDueDateText
+    {
+        get => _secretDueDateText;
+        set => SetProperty(ref _secretDueDateText,value??string.Empty);
+    }
+    public string SecretReminderDaysText
+    {
+        get => _secretReminderDaysText;
+        set => SetProperty(ref _secretReminderDaysText,value??string.Empty);
+    }
+
+    private void SetDue(SecretDue due)
+    {
+        SecretDueDateText=due.DateText;
+        SecretReminderDaysText=due.LeadText;
+    }
+
     public string SaveButtonText => _isEditMode ? "Сохранить изменения" : "Добавить в хранилище";
 
     // Password Form
@@ -263,6 +283,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                     Login = p.Login;
                     Password = p.Password;
                     ServiceName = p.ServiceName;
+                    SetDue(new(p.SecretDueDate,p.SecretReminderDays));
                 }
                 break;
 
@@ -275,6 +296,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                     CardHolder = c.CardHolder;
                     ExpiryDate = c.ExpiryDate;
                     Cvv = c.Cvv;
+                    SetDue(new(c.SecretDueDate,c.SecretReminderDays));
                     BankName = c.BankName;
                 }
                 break;
@@ -285,6 +307,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 {
                     NoteTitle = n.Title;
                     NoteContent = n.Content;
+                    SetDue(new(n.SecretDueDate,n.SecretReminderDays));
                 }
                 break;
         }
@@ -325,6 +348,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
         }
 
         ValidationError = string.Empty;
+        SetDue(default);
         SelectedType = newType;
     }
 
@@ -348,6 +372,11 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
         // 1. Validation
         if (!ValidateForm())
             return;
+        if (!SecretDue.TryParse(SecretDueDateText,SecretReminderDaysText,out var due))
+        {
+            ValidationError = "Введите дату YYYY-MM-DD. Дни напоминания: от 0 до 365, только если указана дата.";
+            return;
+        }
 
         _isSaving = true;
         IsBusy = true;
@@ -359,13 +388,13 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 switch (SelectedType)
                 {
                     case VaultItemType.Password:
-                        SavePassword();
+                        SavePassword(due);
                         break;
                     case VaultItemType.Card:
-                        SaveCard();
+                        SaveCard(due);
                         break;
                     case VaultItemType.Note:
-                        SaveNote();
+                        SaveNote(due);
                         break;
                 }
             });
@@ -450,7 +479,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
         }
     }
 
-    private void SavePassword()
+    private void SavePassword(SecretDue due)
     {
         string normalizedTitle = PasswordTitle.Trim();
         string normalizedLogin = Login.Trim();
@@ -469,6 +498,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 Password = Password,
                 ServiceName = normalizedServiceName,
                 CreatedAt = existing?.CreatedAt ?? DateTime.UtcNow,
+                SecretDueDate = due.Date,
+                SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
             _passwordRepo.Update(entry);
@@ -485,6 +516,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 Password = Password,
                 ServiceName = normalizedServiceName,
                 CreatedAt = DateTime.UtcNow,
+                SecretDueDate = due.Date,
+                SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
             _passwordRepo.Add(entry);
@@ -493,7 +526,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
         _passwordRepo.Save();
     }
 
-    private void SaveCard()
+    private void SaveCard(SecretDue due)
     {
         string normalizedTitle = CardTitle.Trim();
         string rawDigits = new(CardNumber.Where(char.IsDigit).ToArray());
@@ -515,6 +548,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 Cvv = normalizedCvv,
                 BankName = string.IsNullOrWhiteSpace(normalizedBank) ? (existing?.BankName ?? string.Empty) : normalizedBank,
                 CreatedAt = existing?.CreatedAt ?? DateTime.UtcNow,
+                SecretDueDate = due.Date,
+                SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
             _cardRepo.Update(entry);
@@ -533,6 +568,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 Cvv = normalizedCvv,
                 BankName = normalizedBank,
                 CreatedAt = DateTime.UtcNow,
+                SecretDueDate = due.Date,
+                SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
             _cardRepo.Add(entry);
@@ -541,7 +578,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
         _cardRepo.Save();
     }
 
-    private void SaveNote()
+    private void SaveNote(SecretDue due)
     {
         string normalizedTitle = string.IsNullOrWhiteSpace(NoteTitle)
             ? "Новая заметка"
@@ -556,6 +593,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 Title = normalizedTitle,
                 Content = NoteContent,
                 CreatedAt = existing?.CreatedAt ?? DateTime.UtcNow,
+                SecretDueDate = due.Date,
+                SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
             _noteRepo.Update(entry);
@@ -570,6 +609,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 Title = normalizedTitle,
                 Content = NoteContent,
                 CreatedAt = DateTime.UtcNow,
+                SecretDueDate = due.Date,
+                SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
             _noteRepo.Add(entry);
@@ -616,6 +657,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
 
     public void ClearSensitiveData()
     {
+        SetDue(default);
         PasswordTitle = string.Empty;
         Login = string.Empty;
         Password = string.Empty;

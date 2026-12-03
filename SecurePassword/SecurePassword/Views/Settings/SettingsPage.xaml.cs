@@ -2,6 +2,7 @@ using SecurePassword.ViewModels.Settings;
 using SecurePassword.Views.Devices;
 using SecurePassword.Views.Sync;
 using SecurePassword.Views.Security;
+using SecurePassword.Security;
 
 namespace SecurePassword.Views.Settings;
 
@@ -9,15 +10,18 @@ public partial class SettingsPage : ContentPage
 {
     private readonly SettingsViewModel _viewModel;
     private readonly SecureRepository<PasswordEntry> _passwords;
+    private readonly SecureRepository<CardEntry> _cards;
+    private readonly SecureRepository<NoteEntry> _notes;
     private readonly VaultSessionService _session;
     private readonly keyManager _keys;
 
-    public SettingsPage(SettingsViewModel viewModel, SecureRepository<PasswordEntry> passwords, VaultSessionService session, keyManager keys)
+    public SettingsPage(SettingsViewModel viewModel, SecureRepository<PasswordEntry> passwords, SecureRepository<CardEntry> cards,
+        SecureRepository<NoteEntry> notes, VaultSessionService session, keyManager keys)
     {
         InitializeComponent();
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         BindingContext = _viewModel;
-        (_passwords,_session,_keys) = (passwords,session,keys);
+        (_passwords,_cards,_notes,_session,_keys) = (passwords,cards,notes,session,keys);
 
         _viewModel.RequestLockAction = async () =>
         {
@@ -111,6 +115,30 @@ public partial class SettingsPage : ContentPage
                 await DisplayAlertAsync("Проверка паролей","Не удалось открыть проверку.","Закрыть");
         }
         finally{button.IsEnabled=true;}
+    }
+
+    private async void OnSecretDueClicked(object? sender,EventArgs e)
+    {
+        if(sender is not Button button || !_session.IsAuthenticated) return;
+        button.IsEnabled=false;
+        try
+        {
+            if(Navigation.ModalStack.LastOrDefault()==this)
+                await Navigation.PushModalAsync(new SecretDuePage(_session,_keys,ReadDue));
+        }
+        catch(Exception)
+        {
+            if(_session.IsAuthenticated)
+                await DisplayAlertAsync("Сроки записей","Не удалось открыть список сроков.","Закрыть");
+        }
+        finally{button.IsEnabled=true;}
+    }
+
+    private IEnumerable<SecretDue> ReadDue()
+    {
+        foreach(var row in _passwords.getAll()) yield return new(row.SecretDueDate,row.SecretReminderDays);
+        foreach(var row in _cards.getAll()) yield return new(row.SecretDueDate,row.SecretReminderDays);
+        foreach(var row in _notes.getAll()) yield return new(row.SecretDueDate,row.SecretReminderDays);
     }
 
     protected override bool OnBackButtonPressed()

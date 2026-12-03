@@ -334,6 +334,15 @@
 
                 </VerticalStackLayout>
 
+                <VerticalStackLayout Spacing="6">
+                    <Label Text="Срок записи (необязательно)" Style="{StaticResource SectionHeaderStyle}" />
+                    <Label Text="Для карты это напоминание о записи, а не срок на самой карте."
+                           Style="{StaticResource HintLabelStyle}" />
+                    <Entry Text="{Binding SecretDueDateText}" Placeholder="YYYY-MM-DD"
+                           AutomationProperties.Name="Дата окончания срока записи, год-месяц-день" />
+                    <Entry Text="{Binding SecretReminderDaysText}" Placeholder="Дней до срока, 0–365"
+                           Keyboard="Numeric" AutomationProperties.Name="За сколько дней напоминать" />
+                </VerticalStackLayout>
             </VerticalStackLayout>
         </ScrollView>
 

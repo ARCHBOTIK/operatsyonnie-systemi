@@ -169,6 +169,9 @@
                     <Button Text="Проверка паролей" Style="{StaticResource SecondaryButtonStyle}"
                             Clicked="OnPasswordReviewClicked" />
 
+                    <Button Text="Сроки записей" Style="{StaticResource SecondaryButtonStyle}"
+                            Clicked="OnSecretDueClicked" />
+
                     <!-- Card 5: Send vault -->
                     <Border Style="{StaticResource GlassCardStyle}">
                         <Border.GestureRecognizers>
