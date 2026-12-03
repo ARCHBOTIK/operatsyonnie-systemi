@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><Compile Include="$(PilotRoot)/VaultSafety.Smoke/PlatformStubs.cs" Link="PlatformStubs.cs" /></ItemGroup>
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/VaultWorkGate.cs" />
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/VaultBackup.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Konscious.Security.Cryptography.Argon2" Version="1.3.1" />
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/Backend(Art)/Data/*.cs" />
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/VaultSessionService.cs" />
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/SecureRepository.cs" />
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/FileWorker.cs" />
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/VaultImportTransaction.cs" />
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/sql(rus)/FileInputOutputClasses/keyManager.cs" />
+    <Compile Include="$(PilotRoot)/SecurePassword/SecurePassword/sql(rus)/EncryptionClasses/*.cs" Exclude="$(PilotRoot)/SecurePassword/SecurePassword/sql(rus)/EncryptionClasses/PasswordValidator.cs" />
+  </ItemGroup>
+</Project>
