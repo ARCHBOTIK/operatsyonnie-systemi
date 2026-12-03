@@ -55,7 +55,7 @@ class Model:
         with self.db:
             return self._apply(vault, device, operation, change)
 
-    def _apply(self, vault, device, operation, change):
+    def _apply(self, vault, device, operation, change, *, revision_id=None):
         if (change.version != SCHEMA_VERSION or change.kind not in KINDS or not
                 isinstance(change.envelope, bytes) or not change.envelope):
             raise ValueError("unsupported operation")
@@ -66,7 +66,7 @@ class Model:
         ).fetchone()
         payload = (change.record, change.parent, change.kind, change.envelope, change.version)
         if prior is not None:
-            if prior[:-1] != payload:
+            if prior[:-1] != payload or (revision_id is not None and prior[-1] != revision_id):
                 raise Conflict("operation identity already assigned to a different change")
             return prior[-1]
 
@@ -79,7 +79,7 @@ class Model:
         elif current is None or current[0] != change.parent:
             raise Conflict("record revision no longer current")
 
-        revision = str(uuid4())
+        revision = revision_id if revision_id is not None else str(uuid4())
         if current is None:
             self.db.execute("INSERT INTO records VALUES (?,?,?)", (vault, change.record, revision))
         self.db.execute("INSERT INTO changes VALUES (?,?,?,?,?,?,?,?,?)", (
