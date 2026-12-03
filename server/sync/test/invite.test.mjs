@@ -9,12 +9,12 @@ const vault=id(1);
 const user=(n,d=100+n)=>({subject:id(n),device:id(d)});
 const owner=user(2), viewer=user(3), sameUserOtherDevice=user(3,200), editor=user(4), outsider=user(5);
 const identities={owner,viewer,other:sameUserOtherDevice,editor,outsider};
-async function setup(t,enabled=true) {
+async function setup(t,enabled=true,recordAudit) {
   let time=0;
   const store=openWorkspaceAccess({now:()=>time});
   store.createWorkspace(owner.subject,vault,'shared');
   store.addVerifiedMember(owner.subject,vault,editor.subject,'editor');
-  const handle=createInviteHandler({enabled,access:store,
+  const handle=createInviteHandler({enabled,access:store,recordAudit,
     verifySession:req=>identities[req.headers.authorization?.replace(/^Bearer /,'')],
     verifyTarget:device=>Object.values(identities).find(x=>x.device===device)});
   const server=createServer(async(req,res)=>{
@@ -71,4 +71,15 @@ test('expired, revoked, missing-device and oversized invitations fail without af
   assert.equal((await a.call('issue','owner',{...invite(),targetDevice:id(333)})).status,403);
   assert.equal((await a.call('accept','viewer',{code:'a'.repeat(2500)})).status,400);
   assert.equal(a.store.role(viewer.subject,vault),undefined);
+});
+
+test('invitation emits minimal audit events, not response codes or request bodies',async t=>{
+  const registered=[];
+  const a=await setup(t,true,e=>registered.push(e));
+  const {code}=await (await a.call('issue','owner',invite())).json();
+  assert.equal((await a.call('accept','outsider',{code})).status,403);
+  assert.equal((await a.call('accept','viewer',{code})).status,200);
+  assert.deepEqual(registered.map(x=>x.action),['invite_issued','access_denied','invite_accepted']);
+  assert.ok(!JSON.stringify(registered).includes(code));
+  assert.ok(registered.every(x=>Object.keys(x).sort().join(',')==='action,device,outcome,subject,vault'));
 });

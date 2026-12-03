@@ -1,5 +1,6 @@
 using System.IO;
 using SecurePassword.Navigation;
+using SecurePassword.Security;
 using SecurePassword.Views.Setup;
 #if WINDOWS
 using System.Runtime.InteropServices;
@@ -280,9 +281,11 @@ public partial class MasterPasswordPage : ContentPage
         {
             _keyManager.LoadKeyFile(password);
             OpenVault();
+            LocalSecurityAudit.Current.Record(AuditAction.Login,AuditResult.Accepted);
         }
         catch
         {
+            LocalSecurityAudit.Current.Record(AuditAction.Login,AuditResult.Denied);
             LoginPasswordEntry.Text = string.Empty;
             ShowError("Неверный пароль.");
             await Task.CompletedTask;
