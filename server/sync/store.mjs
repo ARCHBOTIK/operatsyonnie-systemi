@@ -97,8 +97,14 @@ export function openSyncStore({database, now, maxEvents=50_000, cursorTtl=15*60_
     }
   }
 
+  let closed = false;
   return {
-    close: () => db.close(),
+    close() { if (!closed) { db.close(); closed = true; } },
+    available() {
+      if (closed) return false;
+      try { statement('SELECT 1 FROM events LIMIT 1').get(); return true; }
+      catch { return false; }
+    },
     push({vault,device,keyEpoch},key,raw,data) {
       if (!fields(data,['schemaVersion','changes']) || data.schemaVersion !== 1 ||
           !Array.isArray(data.changes) || data.changes.length < 1 || data.changes.length > 100) throw invalid();

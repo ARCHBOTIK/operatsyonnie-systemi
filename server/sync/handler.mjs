@@ -1,3 +1,5 @@
+import {statfsSync} from 'node:fs';
+import {dirname,resolve} from 'node:path';
 import { digest, fields, invalid, MAX_BODY, MAX_ENVELOPE, openSyncStore, SyncProblem, UUID } from './store.mjs';
 
 const routePattern = /^\/sync\/v1\/vaults\/([^/]+)\/(changes|acknowledgements)$/;
@@ -34,10 +36,22 @@ function respond(res,status,value,headers={}) {
 // Existing HTTP listener may explicitly mount handle(); importing never opens a port.
 // The verifier supplies trusted identity/rights, not request headers or client assertions.
 export function createSyncHandler({enabled=false, verifyDevice, database=':memory:',
-  now=Date.now, rateLimit=600, preAuthLimit=1200, cursorTtl, reportStatus=()=>{}}={}) {
+  now=Date.now, rateLimit=600, preAuthLimit=1200, cursorTtl, reportStatus=()=>{},
+  minimumFreeBytes=64*1024*1024, getFreeBytes, maxEvents}={}) {
   if (!enabled) return { handle: async () => false, close: () => {} };
   if (typeof verifyDevice !== 'function') throw new TypeError('An explicit device verifier is required.');
-  const store = openSyncStore({database,now,cursorTtl});
+  if (!Number.isSafeInteger(minimumFreeBytes) || minimumFreeBytes < 0)
+    throw new TypeError('invalid storage reserve');
+  const store = openSyncStore({database,now,cursorTtl,maxEvents});
+  const free = getFreeBytes ?? (() => {
+    if (database === ':memory:') return Infinity;
+    const disk = statfsSync(dirname(resolve(database)), {bigint:true});
+    return Number(disk.bavail * disk.bsize);
+  });
+  const healthyStorage = () => {
+    try { return store.available() && free() >= minimumFreeBytes; }
+    catch { return false; }
+  };
   const buckets = new Map();
   const budget = (scope,max=rateLimit) => {
     const time = now(), bucket = Math.floor(time/60_000);
@@ -67,6 +81,15 @@ export function createSyncHandler({enabled=false, verifyDevice, database=':memor
     if (!req.url?.startsWith('/sync/v1/')) return false;
     try {
       const url = new URL(req.url,'http://fixture.invalid');
+      if (req.method === 'GET' && url.pathname === '/sync/v1/health') {
+        budget('probe:health');
+        respond(res,200,{ok:true}); return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/sync/v1/readiness') {
+        budget('probe:readiness');
+        if (!healthyStorage()) throw new SyncProblem(503,'temporarily_unavailable');
+        respond(res,200,{ok:true}); return true;
+      }
       if (url.pathname === '/sync/v1/capabilities' && req.method === 'GET') {
         budget('public');
         respond(res,200,{protocolVersion:1,schemaVersion:1,minimumClientVersion:'1.2.0',
@@ -95,9 +118,11 @@ export function createSyncHandler({enabled=false, verifyDevice, database=':memor
       } else {
         const key = req.headers['idempotency-key'];
         if (!UUID.test(key ?? '') || url.search) throw invalid();
+        if (!healthyStorage()) throw new SyncProblem(503,'temporarily_unavailable');
         const [raw,data] = await readJson(req,right==='write'?MAX_BODY:1024);
         const auth = await context(req,vault,right);
         if (auth.device !== first.device) throw new SyncProblem(403,'forbidden');
+        if (!healthyStorage()) throw new SyncProblem(503,'temporarily_unavailable');
         if (right === 'write') respond(res,200,store.push(auth,key,raw,data));
         else {
           if (!fields(data,['cursor']) || typeof data.cursor !== 'string' || !cursorPattern.test(data.cursor))
