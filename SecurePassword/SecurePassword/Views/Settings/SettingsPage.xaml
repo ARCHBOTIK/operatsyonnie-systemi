@@ -166,6 +166,9 @@
                     <Button Text="Состояние синхронизации" Style="{StaticResource SecondaryButtonStyle}"
                             Clicked="OnSyncStatusClicked" />
 
+                    <Button Text="Проверка паролей" Style="{StaticResource SecondaryButtonStyle}"
+                            Clicked="OnPasswordReviewClicked" />
+
                     <!-- Card 5: Send vault -->
                     <Border Style="{StaticResource GlassCardStyle}">
                         <Border.GestureRecognizers>
