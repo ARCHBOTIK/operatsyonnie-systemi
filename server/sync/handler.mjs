@@ -34,12 +34,12 @@ function respond(res,status,value,headers={}) {
 // Existing HTTP listener may explicitly mount handle(); importing never opens a port.
 // The verifier supplies trusted identity/rights, not request headers or client assertions.
 export function createSyncHandler({enabled=false, verifyDevice, database=':memory:',
-  now=Date.now, rateLimit=600, cursorTtl}={}) {
+  now=Date.now, rateLimit=600, preAuthLimit=1200, cursorTtl, reportStatus=()=>{}}={}) {
   if (!enabled) return { handle: async () => false, close: () => {} };
   if (typeof verifyDevice !== 'function') throw new TypeError('An explicit device verifier is required.');
   const store = openSyncStore({database,now,cursorTtl});
   const buckets = new Map();
-  const budget = scope => {
+  const budget = (scope,max=rateLimit) => {
     const time = now(), bucket = Math.floor(time/60_000);
     let entry = buckets.get(scope);
     if (!entry || entry.bucket !== bucket) {
@@ -49,7 +49,7 @@ export function createSyncHandler({enabled=false, verifyDevice, database=':memor
       }
       entry = {bucket,count:0}; buckets.set(scope,entry);
     }
-    if (++entry.count > rateLimit) throw new SyncProblem(429,'rate_limited',Math.ceil((60_000-time%60_000)/1000));
+    if (++entry.count > max) throw new SyncProblem(429,'rate_limited',Math.ceil((60_000-time%60_000)/1000));
   };
   async function context(req,vault,right) {
     if (!recognized.includes(right)) throw invalid();
@@ -76,6 +76,7 @@ export function createSyncHandler({enabled=false, verifyDevice, database=':memor
       if (typeof vault !== 'string' || !UUID.test(vault) ||
           !(resource === 'changes' && ['GET','POST'].includes(req.method) ||
             resource === 'acknowledgements' && req.method === 'POST')) throw new SyncProblem(404,'not_found');
+      budget('peer:'+ (req.socket.remoteAddress ?? 'unknown'),preAuthLimit);
       const version = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.exec(req.headers['x-securepassword-client-version'] ?? '');
       if (!version) throw new SyncProblem(426,'client_upgrade_required');
       const [major,minor] = version[0].split('.').map(Number);
@@ -107,6 +108,7 @@ export function createSyncHandler({enabled=false, verifyDevice, database=':memor
     } catch (error) {
       const {status,code,retryAfter} = error instanceof SyncProblem ? error :
         {status:503,code:'temporarily_unavailable'};
+      try { reportStatus({status,code}); } catch { /* telemetry cannot break authorization */ }
       if (!res.headersSent) {
         respond(res,status,{type:'about:blank',status,code,title:code},
           retryAfter ? {'Retry-After':retryAfter} : status===401 ? {'WWW-Authenticate':'Bearer'} : {});
