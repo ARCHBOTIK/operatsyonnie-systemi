@@ -561,16 +561,13 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
                 switch (ItemType)
                 {
                     case VaultItemType.Password:
-                        _passwordRepo.Remove(ItemId);
-                        _passwordRepo.Save();
+                        _passwordRepo.RemoveAndSave(ItemId);
                         break;
                     case VaultItemType.Card:
-                        _cardRepo.Remove(ItemId);
-                        _cardRepo.Save();
+                        _cardRepo.RemoveAndSave(ItemId);
                         break;
                     case VaultItemType.Note:
-                        _noteRepo.Remove(ItemId);
-                        _noteRepo.Save();
+                        _noteRepo.RemoveAndSave(ItemId);
                         break;
                 }
             });

@@ -502,7 +502,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _passwordRepo.Update(entry);
+            _passwordRepo.UpdateAndSave(entry);
         }
         else
         {
@@ -520,10 +520,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _passwordRepo.Add(entry);
+            _passwordRepo.AddAndSave(entry);
         }
-
-        _passwordRepo.Save();
     }
 
     private void SaveCard(SecretDue due)
@@ -552,7 +550,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _cardRepo.Update(entry);
+            _cardRepo.UpdateAndSave(entry);
         }
         else
         {
@@ -572,10 +570,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _cardRepo.Add(entry);
+            _cardRepo.AddAndSave(entry);
         }
-
-        _cardRepo.Save();
     }
 
     private void SaveNote(SecretDue due)
@@ -597,7 +593,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _noteRepo.Update(entry);
+            _noteRepo.UpdateAndSave(entry);
         }
         else
         {
@@ -613,10 +609,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _noteRepo.Add(entry);
+            _noteRepo.AddAndSave(entry);
         }
-
-        _noteRepo.Save();
     }
 
     private async Task CancelAsync()

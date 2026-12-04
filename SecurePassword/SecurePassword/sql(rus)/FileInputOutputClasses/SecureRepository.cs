@@ -7,6 +7,7 @@ namespace SecurePassword;
 
 public class SecureRepository<T> where T : IHasID
 {
+    private readonly object _gate = new();
     private readonly string _fileName;
     private readonly keyManager _keyManager;
     private List<T> _items;
@@ -78,71 +79,130 @@ public class SecureRepository<T> where T : IHasID
 
     public void Save()
     {
-        EnsureUnlocked();
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            Write(_items);
+        }
+    }
 
-        byte[] plaintext = JsonSerializer.SerializeToUtf8Bytes(_items);
-        byte[] dek = _keyManager.GetDEK();
-        byte[] encryptedData = EncryptionFunctions.EncryptData(dek, plaintext);
-        FileWorker.writeFile(encryptedData, _fileName);
+    private void Write(List<T> items)
+    {
+        byte[] plaintext = JsonSerializer.SerializeToUtf8Bytes(items);
+        try
+        {
+            byte[] encryptedData = EncryptionFunctions.EncryptData(_keyManager.GetDEK(), plaintext);
+            FileWorker.writeFile(encryptedData, _fileName);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
     }
 
     public T? GetItemById(int id)
     {
-        return !EnsureLoaded() ? default : _items.FirstOrDefault(x => x.Id == id);
+        lock (_gate)
+            return !EnsureLoaded() ? default : _items.FirstOrDefault(x => x.Id == id);
     }
 
     public IEnumerable<T> getAll()
     {
-        return !EnsureLoaded() ? [] : _items;
+        lock (_gate)
+            return !EnsureLoaded() ? [] : _items.ToArray();
     }
 
     public void Add(T newItem)
     {
-        EnsureUnlocked();
-
-        if (_items.Any(x => x.Id == newItem.Id))
-            throw new InvalidOperationException($"Element with ID = {newItem.Id} exists already!");
-
-        _items.Add(newItem);
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            AddTo(_items, newItem);
+        }
     }
 
     public bool Remove(int id)
     {
-        EnsureUnlocked();
-
-        var item = _items.FirstOrDefault(x => x.Id == id);
-        if (item is null)
-            return false;
-
-        _items.Remove(item);
-        return true;
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            return RemoveFrom(_items, id);
+        }
     }
 
     public void Update(T newItem)
     {
-        EnsureUnlocked();
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            UpdateIn(_items, newItem);
+        }
+    }
 
-        var oldItem = _items.FirstOrDefault(x => x.Id == newItem.Id);
-        if (oldItem is null)
-            throw new KeyNotFoundException($"Element with ID = {newItem.Id} not found!");
+    internal void AddAndSave(T item) => Commit(items =>
+    {
+        AddTo(items, item);
+        return true;
+    });
 
-        _items.Remove(oldItem);
-        _items.Add(newItem);
+    internal void UpdateAndSave(T item) => Commit(items =>
+    {
+        UpdateIn(items, item);
+        return true;
+    });
+
+    internal bool RemoveAndSave(int id) => Commit(items => RemoveFrom(items, id));
+
+    private bool Commit(Func<List<T>, bool> change)
+    {
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            var staged = new List<T>(_items);
+            if (!change(staged))
+                return false;
+
+            Write(staged);
+            _items = staged;
+            return true;
+        }
+    }
+
+    private static void AddTo(List<T> items, T item)
+    {
+        if (items.Any(existing => existing.Id == item.Id))
+            throw new InvalidOperationException($"Element with ID = {item.Id} exists already!");
+        items.Add(item);
+    }
+
+    private static bool RemoveFrom(List<T> items, int id)
+    {
+        var item = items.FirstOrDefault(existing => existing.Id == id);
+        return item is not null && items.Remove(item);
+    }
+
+    private static void UpdateIn(List<T> items, T item)
+    {
+        if (!RemoveFrom(items, item.Id))
+            throw new KeyNotFoundException($"Element with ID = {item.Id} not found!");
+        items.Add(item);
     }
 
     public void DeleteDatabase()
     {
-        try
+        lock (_gate)
         {
-            if (File.Exists(_fileName))
-                File.Delete(_fileName);
-
-            _items.Clear();
-            _isLoaded = true;
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException($"Failed to delete database file {_fileName}.", ex);
+            try
+            {
+                if (File.Exists(_fileName))
+                    File.Delete(_fileName);
+                _items.Clear();
+                _isLoaded = true;
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"Failed to delete database file {_fileName}.", ex);
+            }
         }
     }
 }
