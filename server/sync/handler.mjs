@@ -3,9 +3,17 @@ import {dirname,resolve} from 'node:path';
 import { digest, fields, invalid, MAX_BODY, MAX_ENVELOPE, openSyncStore, SyncProblem, UUID } from './store.mjs';
 
 const routePattern = /^\/sync\/v1\/vaults\/([^/]+)\/(changes|acknowledgements)$/;
+const pairingRoute = /^\/sync\/v1\/pairing\/(challenge|proof|review|decision)$/;
 const cursorPattern = /^[A-Za-z0-9_-]{1,512}$/;
 const decoder = new TextDecoder('utf-8', { fatal:true });
 const recognized = ['read','write','ack'];
+
+function requireClientVersion(req) {
+  const version = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.exec(req.headers['x-securepassword-client-version'] ?? '');
+  if (!version) throw new SyncProblem(426,'client_upgrade_required');
+  const [major,minor] = version[0].split('.').map(Number);
+  if (major < 1 || major === 1 && minor < 2) throw new SyncProblem(426,'client_upgrade_required');
+}
 
 async function readJson(req,max) {
   if (req.headers['content-type']?.split(';',1)[0].trim().toLowerCase() !== 'application/json' ||
@@ -35,7 +43,7 @@ function respond(res,status,value,headers={}) {
 
 // Existing HTTP listener may explicitly mount handle(); importing never opens a port.
 // The verifier supplies trusted identity/rights, not request headers or client assertions.
-export function createSyncHandler({enabled=false, verifyDevice, database=':memory:',
+export function createSyncHandler({enabled=false, verifyDevice, pair, database=':memory:',
   now=Date.now, rateLimit=600, preAuthLimit=1200, cursorTtl, reportStatus=()=>{},
   minimumFreeBytes=64*1024*1024, getFreeBytes, maxEvents}={}) {
   if (!enabled) return { handle: async () => false, close: () => {} };
@@ -95,15 +103,22 @@ export function createSyncHandler({enabled=false, verifyDevice, database=':memor
         respond(res,200,{protocolVersion:1,schemaVersion:1,minimumClientVersion:'1.2.0',
           maxBatchBytes:MAX_BODY,maxEnvelopeBytes:MAX_ENVELOPE,maxPageSize:100}); return true;
       }
+      const [,action] = pairingRoute.exec(url.pathname) ?? [];
+      if (pair && action && req.method==='POST' && !url.search) {
+        requireClientVersion(req);
+        budget('pairing:'+ (req.socket.remoteAddress ?? 'unknown'),60);
+        const [,data]=await readJson(req,2048);
+        const authorization=req.headers.authorization;
+        const token=typeof authorization==='string' && authorization.startsWith('Bearer ') ? authorization.slice(7) : null;
+        respond(res,200,pair(action,data,token));
+        return true;
+      }
       const [,vault,resource] = routePattern.exec(url.pathname) ?? [];
       if (typeof vault !== 'string' || !UUID.test(vault) ||
           !(resource === 'changes' && ['GET','POST'].includes(req.method) ||
             resource === 'acknowledgements' && req.method === 'POST')) throw new SyncProblem(404,'not_found');
       budget('peer:'+ (req.socket.remoteAddress ?? 'unknown'),preAuthLimit);
-      const version = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.exec(req.headers['x-securepassword-client-version'] ?? '');
-      if (!version) throw new SyncProblem(426,'client_upgrade_required');
-      const [major,minor] = version[0].split('.').map(Number);
-      if (major < 1 || major === 1 && minor < 2) throw new SyncProblem(426,'client_upgrade_required');
+      requireClientVersion(req);
       const right = req.method === 'GET' ? 'read' : resource === 'changes' ? 'write' : 'ack';
       const first = await context(req,vault,right);
       budget(`${vault}/${first.device}`);

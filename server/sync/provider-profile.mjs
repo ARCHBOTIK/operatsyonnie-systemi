@@ -5,7 +5,7 @@ import { createSyncHandler } from './handler.mjs';
 
 // Each service process mounts one explicit trusted profile. Host, query and request headers
 // never select a provider or storage. Provision directories under a service-owned root.
-export function openProviderProfile({root, provider, tenant, maxEvents=50_000, now}={}) {
+export function openProviderProfile({root, provider, tenant, maxEvents=50_000, now,pairing}={}) {
   if (typeof root !== 'string' || !isAbsolute(root)
     || !['managed','self-hosted'].includes(provider) || typeof tenant !== 'string'
     || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(tenant)
@@ -25,10 +25,10 @@ export function openProviderProfile({root, provider, tenant, maxEvents=50_000, n
     if (stat && (!stat.isFile() || stat.nlink!==1))
       throw new Error('Profile database may not be redirected or shared.');
   }
-  const authority = openDeviceAuthority({database:join(directory,'authority.sqlite'),now});
+  const authority = openDeviceAuthority({database:join(directory,'authority.sqlite'),now,pairing});
   try {
     const sync = createSyncHandler({enabled:true,verifyDevice:authority.verifyDevice,
-      database:join(directory,'sync.sqlite'),maxEvents,now});
+      database:join(directory,'sync.sqlite'),maxEvents,now,pair:authority.pair});
     return {
       authority, handle:sync.handle,
       close(){try {sync.close();} finally {authority.close();}}

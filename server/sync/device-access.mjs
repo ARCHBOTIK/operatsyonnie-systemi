@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { prepareAuthorizationClock } from './authorization-clock.mjs';
+import { prepareDevicePairing } from './device-pairing.mjs';
 import { UUID } from './store.mjs';
 
 const allowed = new Set(['read','write','ack']);
@@ -9,8 +10,8 @@ const valid = value => typeof value === 'string' && UUID.test(value);
 const tokenShape = /^[A-Za-z0-9_-]{43}$/;
 const maxTTL = 5 * 60_000;
 
-// Local authority API only; no client-supplied role, proof or enrollment route.
-export function openDeviceAuthority({database=':memory:',now=Date.now}={}) {
+// Device scopes are created by trusted provisioning. Pairing approvals do not create scopes.
+export function openDeviceAuthority({database=':memory:',now=Date.now,pairing}={}) {
   const db = new DatabaseSync(database);
   db.exec(`
     PRAGMA foreign_keys=ON;
@@ -46,8 +47,21 @@ export function openDeviceAuthority({database=':memory:',now=Date.now}={}) {
     return [...list].sort();
   }
 
+  function activeOwner(vault,device,token,instant) {
+    const entry=scope.get(vault,device);
+    if (!entry || entry.revoked || !JSON.parse(entry.rights).includes('write')) return null;
+    if (token===null) return entry.epoch;
+    if (!tokenShape.test(token)) return null;
+    const credential=lookup.get(digest(token));
+    return credential?.vault===vault && credential.device===device && credential.expires>instant &&
+      JSON.parse(credential.rights).includes('write') ? entry.epoch : null;
+  }
+  let pair;
+  try { if (pairing) pair=prepareDevicePairing(db,pairing,tx,observeClock,activeOwner); }
+  catch(error) {db.close();throw error;}
   return {
     close:()=>db.close(),
+    pair,
     registerVerifiedDevice(vault,device,{rights,keyEpoch}) {
       if (!valid(vault) || !valid(device) || !Number.isInteger(keyEpoch) || keyEpoch < 1 || keyEpoch > 2147483647)
         throw new TypeError('invalid device scope');
