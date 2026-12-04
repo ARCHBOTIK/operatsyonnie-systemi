@@ -229,6 +229,8 @@ public class keyManager
 
         if (saltLength <= 0 || encryptedDekLength <= 0 || memorySize <= 0 || iterations <= 0 || parallelismDegree <= 0)
             throw new InvalidDataException("Key file metadata is corrupted.");
+        if ((long)saltLength + encryptedDekLength > memoryStream.Length - memoryStream.Position)
+            throw new InvalidDataException("Key file is truncated.");
 
         salt = reader.ReadBytes(saltLength);
         encryptedDek = reader.ReadBytes(encryptedDekLength);

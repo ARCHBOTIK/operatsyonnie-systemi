@@ -29,3 +29,20 @@ test of native file-provider durability. It uses no app installation or
 real data. SP-014's future incremental database is not yet incorporated
 into SPB1: it needs a consistent snapshot of outbox/cursors and a restored
 client must not reuse obsolete nonce authorization or revive revoked state.
+
+## Native vault staging
+
+`LegacyVaultStage` prepares a closed native copy with `keys.dat` and the
+available password, card and note files. It gives the snapshot a random source
+ID and assigns distinct record IDs within each category. A fresh local key
+protects the stage through the existing vault encryption and key wrapper.
+Publication uses a new file beside the verified temporary archive. Verification
+reopens the archive, checks the ciphertext fingerprint of the original files
+and compares every decrypted record. The original files stay available for
+pre-activation rollback. The stage limits input to 50 MiB and 12,000 records.
+
+Use the stage only with a closed synthetic copy during acceptance. Shipment
+requires a separate decision about activation, epoch keys, replay and what a
+restored client may write. `LegacyVaultStageTests` cover record identity after
+reopen, the old key format, rollback, altered or changed source data and
+artifact integrity.
