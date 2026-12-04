@@ -1,24 +1,16 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography.X509Certificates;
+using SecurePassword.Views.Sync;
 
 internal sealed record Target
 {
     internal Uri Origin { get; }
     internal Target(string input)
     {
-        if (input.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '\\' or '@' or '?' or '#')
-            || !Uri.TryCreate(input, UriKind.Absolute, out var uri)
-            || uri.Scheme != "https" || uri.AbsolutePath != "/" || uri.UserInfo.Length != 0
-            || uri.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6)
-            || uri.Port is < 1 or > 65535)
+        if (!SyncServerProbe.TryParseOrigin(input, out var origin))
             throw new ArgumentException("Enter a server HTTPS origin without a path, credentials or parameters.");
-        // Permit no path or a single trailing slash, even if Uri normalizes dot segments.
-        var afterAuthority = input.IndexOf('/', "https://".Length);
-        if (!input.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            || (afterAuthority >= 0 && afterAuthority != input.Length - 1))
-            throw new ArgumentException("Enter only the server origin.");
-        Origin = uri;
+        Origin = origin;
     }
 }
 
@@ -67,6 +59,8 @@ internal sealed class TargetTransport : IDisposable
     }
 
     internal Task<bool> ProbeAsync(CancellationToken ct) => IsOkAsync("/sync/v1/health", null, ct);
+    internal Task<ServerProbeResult> CheckServerAsync(CancellationToken ct) =>
+        new SyncServerProbe(client).CheckAsync(target.Origin.AbsoluteUri, ct);
     internal Task<bool> VerifyNewSessionAsync(CandidateSession session, CancellationToken ct) =>
         IsOkAsync($"/sync/v1/vaults/{session.VaultId:D}/changes?limit=1", session.Bearer, ct);
     public void Dispose() => client.Dispose();

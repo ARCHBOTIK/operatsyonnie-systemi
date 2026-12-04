@@ -90,7 +90,8 @@ public partial class SettingsPage : ContentPage
         button.IsEnabled = false;
         try
         {
-            if (Navigation.ModalStack.LastOrDefault() == this)
+            var topModal = Navigation.ModalStack.LastOrDefault();
+            if (topModal is null || topModal == this)
                 await Navigation.PushModalAsync(new SyncStatusPage());
         }
         catch (Exception exception)

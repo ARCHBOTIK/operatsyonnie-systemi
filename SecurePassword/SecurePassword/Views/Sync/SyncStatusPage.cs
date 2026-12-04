@@ -10,6 +10,9 @@ internal sealed class SyncStatusPage : ContentPage
     private readonly Button pause = new() { Text = "Пауза" };
     private readonly Button resume = new() { Text = "Продолжить" };
     private readonly Button details = new() { Text = "Подробности" };
+    private readonly Entry serverAddress = new() { Placeholder = "https://server.example", Keyboard = Keyboard.Url };
+    private readonly Button checkServer = new() { Text = "Проверить сервер" };
+    private readonly Label serverResult = new();
     private SyncStatusText? presented;
     private CancellationTokenSource? lifetime;
     private bool busy;
@@ -32,10 +35,13 @@ internal sealed class SyncStatusPage : ContentPage
             if (presented is { DiagnosticCode: { } code } current)
                 await DisplayAlertAsync("Подробности", current.NextStep + "\nКод: " + code, "Закрыть");
         };
+        SemanticProperties.SetDescription(serverAddress, "HTTPS-адрес сервера синхронизации");
+        checkServer.Clicked += OnCheckServerClicked;
+        serverAddress.TextChanged += (_, _) => serverResult.Text = string.Empty;
         Content = new ScrollView { Content = new VerticalStackLayout
         {
             Padding = 20, Spacing = 12,
-            Children = { heading, info, counters, retry, pause, resume, details, close }
+            Children = { heading, info, counters, retry, pause, resume, details, serverAddress, checkServer, serverResult, close }
         } };
     }
 
@@ -44,6 +50,7 @@ internal sealed class SyncStatusPage : ContentPage
         base.OnAppearing();
         if (lifetime is not null) return;
         lifetime = new CancellationTokenSource();
+        checkServer.IsEnabled = serverAddress.IsEnabled = true;
         if (source is not null) source.Changed += OnChanged;
         Render();
     }
@@ -53,12 +60,46 @@ internal sealed class SyncStatusPage : ContentPage
         if (source is not null) source.Changed -= OnChanged;
         var old = lifetime;
         lifetime = null;
+        serverResult.Text = string.Empty;
         old?.Cancel();
         old?.Dispose();
         base.OnDisappearing();
     }
 
     private void OnChanged() => Dispatcher.Dispatch(() => { if (lifetime is not null) Render(); });
+
+    private async void OnCheckServerClicked(object? sender, EventArgs args)
+    {
+        if (lifetime is not { } current || !checkServer.IsEnabled)
+            return;
+
+        var cancellationToken = current.Token;
+        checkServer.IsEnabled = serverAddress.IsEnabled = false;
+        serverResult.Text = "Проверка HTTPS и протокола…";
+        try
+        {
+            var result = await SyncServerProbe.Default.CheckAsync(serverAddress.Text ?? string.Empty, cancellationToken);
+            if (lifetime != current || cancellationToken.IsCancellationRequested)
+                return;
+
+            serverResult.Text = result.Status switch
+            {
+                ServerProbeStatus.Ready => $"Sync API доступен. Минимальная версия клиента: {result.MinimumClientVersion}.",
+                ServerProbeStatus.InvalidAddress => "Укажите HTTPS-адрес сервера без пути и параметров.",
+                ServerProbeStatus.UnsupportedProtocol => "Сервер ответил с неподдерживаемой версией протокола или форматом.",
+                ServerProbeStatus.TlsRejected => "Не удалось подтвердить сертификат сервера.",
+                ServerProbeStatus.TimedOut => "Сервер не ответил вовремя.",
+                _ => "Sync API недоступен или ещё не готов.",
+            };
+            SemanticScreenReader.Default.Announce(serverResult.Text);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        finally
+        {
+            if (lifetime == current)
+                checkServer.IsEnabled = serverAddress.IsEnabled = true;
+        }
+    }
 
     private void Render()
     {

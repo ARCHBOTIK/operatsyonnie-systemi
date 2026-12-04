@@ -4,6 +4,8 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
+using SecurePassword.Views.Sync;
 
 var old = new Target("https://old.example");
 var wizard = new SwitchWizard(old, new[] {"p-1","p-2"});
@@ -69,6 +71,30 @@ Check(await wizard.ChangeAsync(valid.Endpoint,true,root,Approve,default) && wiza
 Check(valid.Requests == 3 && valid.Authenticated == 1, "no credential sent in health or after cancelled authorizer");
 Check(wizard.PendingOperationIds.SequenceEqual(new[]{"p-1","p-2"}), "pending local work survives every switch");
 
+using var ready = new Fixture(leaf);
+using var readyTransport = new TargetTransport(ready.Endpoint, root);
+Check(await readyTransport.CheckServerAsync(default) == new ServerProbeResult(ServerProbeStatus.Ready, new(1, 2, 0))
+    && ready.Requests == 2 && ready.Authenticated == 0, "client diagnostics verifies readiness and capabilities without credentials");
+
+var untrustedResult = await SyncServerProbe.Default.CheckAsync(untrusted.Endpoint.Origin.AbsoluteUri, default);
+Check(untrustedResult.Status == ServerProbeStatus.TlsRejected && untrusted.Requests == 0,
+    "ordinary client diagnostics rejects an untrusted TLS certificate");
+
+using var readinessRedirect = new Fixture(leaf, readinessStatus: 302);
+using var redirectTransport = new TargetTransport(readinessRedirect.Endpoint, root);
+Check((await redirectTransport.CheckServerAsync(default)).Status == ServerProbeStatus.Unavailable
+    && readinessRedirect.Requests == 1, "readiness redirects are not followed");
+
+using var badVersion = new Fixture(leaf, minimumVersion: "1.2");
+using var badVersionTransport = new TargetTransport(badVersion.Endpoint, root);
+Check((await badVersionTransport.CheckServerAsync(default)).Status == ServerProbeStatus.UnsupportedProtocol,
+    "diagnostics rejects a malformed minimum client version");
+
+using var oversized = new Fixture(leaf, minimumVersion: new string('1', 4096));
+using var oversizedTransport = new TargetTransport(oversized.Endpoint, root);
+Check((await oversizedTransport.CheckServerAsync(default)).Status == ServerProbeStatus.UnsupportedProtocol,
+    "diagnostics rejects an oversized capabilities response");
+
 static X509Certificate2 MakeLeaf(ECDsa key, X509Certificate2 ca, IPAddress ip)
 {
     var req = new CertificateRequest("CN=Fixture leaf",key,HashAlgorithmName.SHA256);
@@ -95,7 +121,8 @@ sealed class Fixture : IDisposable
     internal int Authenticated;
     internal static readonly CandidateSession Session = new(Guid.Parse("00000000-0000-4000-8000-000000000001"),"new-fixture-token");
 
-    internal Fixture(X509Certificate2 cert, int healthStatus=200, int authStatus=200)
+    internal Fixture(X509Certificate2 cert, int healthStatus=200, int authStatus=200,
+        int readinessStatus=200, string minimumVersion="1.2.0")
     {
         listener.Start();
         Endpoint = new Target("https://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port);
@@ -122,11 +149,22 @@ sealed class Fixture : IDisposable
                     int status = request switch
                     {
                         "GET /sync/v1/health HTTP/1.1" when !token => healthStatus,
+                        "GET /sync/v1/readiness HTTP/1.1" when !token => readinessStatus,
+                        "GET /sync/v1/capabilities HTTP/1.1" when !token => 200,
                         "GET /sync/v1/vaults/00000000-0000-4000-8000-000000000001/changes?limit=1 HTTP/1.1" when token && clientVersion => authStatus,
                         _ => 400
                     };
+                    var body = request switch
+                    {
+                        "GET /sync/v1/readiness HTTP/1.1" when status == 200 => JsonSerializer.SerializeToUtf8Bytes(new { ok = true }),
+                        "GET /sync/v1/capabilities HTTP/1.1" when status == 200 =>
+                            JsonSerializer.SerializeToUtf8Bytes(new { protocolVersion = 1, schemaVersion = 1, minimumClientVersion = minimumVersion }),
+                        _ => Array.Empty<byte>(),
+                    };
                     await tls.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Fixture\r\n" +
-                        (status == 302 ? "Location: /follow\r\n" : "") + "Content-Length: 0\r\nConnection: close\r\n\r\n"),shutdown.Token);
+                        (status == 302 ? "Location: /follow\r\n" : "") +
+                        $"Content-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"),shutdown.Token);
+                    await tls.WriteAsync(body,shutdown.Token);
                 }
                 catch (Exception e) when (e is IOException or System.Security.Authentication.AuthenticationException) { }
                 catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { break; }
