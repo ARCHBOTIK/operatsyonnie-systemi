@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { prepareAuthorizationClock } from './authorization-clock.mjs';
 import { UUID } from './store.mjs';
 
 const allowed = new Set(['read','write','ack']);
@@ -32,6 +33,7 @@ export function openDeviceAuthority({database=':memory:',now=Date.now}={}) {
     FROM device_credentials t JOIN scopes s USING(vault,device) WHERE t.hash=?`);
   const retire = query('UPDATE scopes SET revoked=1 WHERE vault=? AND device=? AND revoked=0');
   const clear = query('DELETE FROM device_credentials WHERE vault=? AND device=?');
+  const observeClock = prepareAuthorizationClock(db,now,maxTTL);
 
   function tx(callback) {
     db.exec('BEGIN IMMEDIATE');
@@ -60,9 +62,11 @@ export function openDeviceAuthority({database=':memory:',now=Date.now}={}) {
         throw new TypeError('invalid credential request');
       const requested=checkRights(rights);
       return tx(()=>{
-        const entry=scope.get(vault,device), instant=now();
+        const entry=scope.get(vault,device);
         if (!entry || entry.revoked || requested.some(right=>!JSON.parse(entry.rights).includes(right)))
           throw new Error('scope not authorized');
+        const instant=observeClock();
+        if (instant===null) throw new Error('credential clock unavailable');
         prune.run(instant);
         if (slots.get(vault,device).n >= 8) throw new Error('too many active credentials');
         const token=randomBytes(32).toString('base64url');
@@ -72,12 +76,18 @@ export function openDeviceAuthority({database=':memory:',now=Date.now}={}) {
     },
     verifyDevice(token) {
       if (typeof token!=='string' || !tokenShape.test(token)) return null;
-      const row=lookup.get(digest(token));
-      if (!row || row.revoked || row.expires<=now()) return null;
-      const current=JSON.parse(row.currentRights);
-      const rights=JSON.parse(row.rights).filter(right=>current.includes(right));
-      if (!rights.length) return null;
-      return {vault:row.vault,device:row.device,keyEpoch:row.epoch,rights,expiresAt:row.expires};
+      const hash=digest(token);
+      if (!lookup.get(hash)) return null;
+      return tx(()=>{
+        const row=lookup.get(hash);
+        if (!row || row.revoked) return null;
+        const instant=observeClock();
+        if (instant===null || row.expires<=instant) return null;
+        const current=JSON.parse(row.currentRights);
+        const rights=JSON.parse(row.rights).filter(right=>current.includes(right));
+        if (!rights.length) return null;
+        return {vault:row.vault,device:row.device,keyEpoch:row.epoch,rights,expiresAt:row.expires};
+      });
     },
     revokeDevice(vault,device) {
       if (!valid(vault) || !valid(device)) throw new TypeError('invalid device scope');

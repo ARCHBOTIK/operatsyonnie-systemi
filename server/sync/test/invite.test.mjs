@@ -63,6 +63,10 @@ test('expired, revoked, missing-device and oversized invitations fail without af
   const first=(await (await a.call('issue','owner',invite())).json()).code;
   a.tick(1000);
   assert.equal((await a.call('accept','viewer',{code:first})).status,403);
+  a.tick(-500);
+  assert.equal((await a.call('accept','viewer',{code:first})).status,403);
+  assert.equal((await a.call('issue','owner',invite(viewer,11))).status,403);
+  a.tick(500);
   const second=await a.call('issue','owner',invite(viewer,11));
   assert.equal(second.status,201);
   const {code}=await second.json();

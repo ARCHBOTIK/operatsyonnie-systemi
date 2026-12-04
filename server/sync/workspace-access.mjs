@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { prepareAuthorizationClock } from './authorization-clock.mjs';
 import { UUID } from './store.mjs';
 
 export const validId = id => typeof id === 'string' && UUID.test(id);
@@ -51,6 +52,7 @@ export function openWorkspaceAccess({database=':memory:',now=Date.now}={}) {
       FOREIGN KEY(vault,item) REFERENCES records(vault,id), FOREIGN KEY(vault,subject) REFERENCES members(vault,subject));
   `);
   const query = sql => db.prepare(sql);
+  const observeClock = prepareAuthorizationClock(db,now,maxInviteTTL);
   const ws = query('SELECT kind,owner FROM workspaces WHERE id=?');
   const membership = query('SELECT role FROM members WHERE vault=? AND subject=?');
   const collection = query('SELECT restricted FROM collections WHERE vault=? AND id=?');
@@ -106,7 +108,8 @@ export function openWorkspaceAccess({database=':memory:',now=Date.now}={}) {
       return transaction(()=>{
         requireAccess(role(actor.subject,vault)==='owner' && ws.get(vault).kind==='shared');
         requireAccess(!role(target.subject,vault));
-        const instant=now();
+        const instant=observeClock();
+        requireAccess(instant!==null);
         query('DELETE FROM invites WHERE vault=? AND expires<=?').run(vault,instant);
         requireAccess(query('SELECT COUNT(*) AS n FROM invites WHERE vault=?').get(vault).n<1000);
         const token=randomBytes(32).toString('base64url');
@@ -125,14 +128,19 @@ export function openWorkspaceAccess({database=':memory:',now=Date.now}={}) {
     },
     redeemInvite(actor,vault,token) {
       requireInput(validSession(actor) && validId(vault) && typeof token==='string' && inviteTokenSyntax.test(token));
-      return transaction(()=>{
+      const granted=transaction(()=>{
         const row=query('SELECT * FROM invites WHERE vault=? AND token_hash=?').get(vault,digestInvite(token));
         requireAccess(row && row.subject===actor.subject && row.device===actor.device
-          && !row.used && !row.revoked && row.expires>now() && !role(actor.subject,vault));
+          && !row.used && !row.revoked && !role(actor.subject,vault));
+        const instant=observeClock();
+        // Commit observed expiry even when the response denies access.
+        if (instant===null || row.expires<=instant) return undefined;
         query('INSERT INTO members VALUES(?,?,?)').run(vault,actor.subject,row.role);
         query('UPDATE invites SET used=1 WHERE vault=? AND id=?').run(vault,row.id);
         return row.role;
       });
+      requireAccess(granted!==undefined);
+      return granted;
     },
     createCollection(subject,vault,id,restricted) {
       requireInput(validId(id) && typeof restricted==='boolean');

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { openDeviceAuthority } from '../device-access.mjs';
 import { createSyncHandler } from '../handler.mjs';
@@ -22,6 +25,31 @@ test('tokens are TTL-bound and never grant more than registered rights',t=>{
   instant = 2000;
   assert.equal(auth.verifyDevice(a),null);
   assert.deepEqual(auth.verifyDevice(b).rights,['read']);
+});
+
+test('a restarted authority rejects credentials while the clock is behind its last observation',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'sp-credential-clock-'));
+  const database=join(dir,'authority.sqlite');
+  let instant=1000;
+  const now=()=>instant;
+  let auth=openDeviceAuthority({database,now});
+  t.after(()=>{auth.close();rmSync(dir,{recursive:true,force:true});});
+  auth.registerVerifiedDevice(vault,device,{rights:['read'],keyEpoch:4});
+  const short=auth.mintForVerifiedDevice(vault,device,{rights:['read'],ttlMs:1000});
+  const long=auth.mintForVerifiedDevice(vault,device,{rights:['read'],ttlMs:4000});
+  instant=2000;
+  assert.equal(auth.verifyDevice(short),null);
+  auth.close();
+
+  instant=1500;
+  auth=openDeviceAuthority({database,now});
+  assert.equal(auth.verifyDevice(short),null);
+  assert.equal(auth.verifyDevice(long),null);
+  assert.throws(()=>auth.mintForVerifiedDevice(vault,device,{rights:['read']}),/clock unavailable/);
+  instant=2000;
+  assert.equal(auth.verifyDevice(short),null);
+  assert.equal(auth.verifyDevice(long)?.keyEpoch,4);
+  assert.ok(auth.mintForVerifiedDevice(vault,device,{rights:['read']}));
 });
 
 test('revocation invalidates all tokens and cannot reactivate the same identity',t=>{
