@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../SecurePassword/SyncStorage/SyncStorage.csproj" />
     <Compile Include="../SyncEnvelopePrototype/SyncEnvelope.cs" Link="SyncEnvelope.cs"/>
+    <Compile Remove="RecoverySpool.cs" />
   </ItemGroup>
 </Project>

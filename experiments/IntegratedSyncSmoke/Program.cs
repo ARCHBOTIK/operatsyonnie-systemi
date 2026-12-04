@@ -2,7 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using SecurePassword.SyncStorage;
 using SyncPrototype;
+using Wire = SecurePassword.SyncStorage.SyncRevision;
+using PullPage = SecurePassword.SyncStorage.SyncPullPage;
 
 var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 var settings = JsonSerializer.Deserialize<Settings>(await Console.In.ReadLineAsync()
@@ -16,10 +19,10 @@ if (args is ["stage-recovery", var stagePath])
     var fixtureKey = Convert.FromBase64String(settings.FixtureEpochKey ?? throw new InvalidOperationException("Missing fixture key."));
     try
     {
-        using var writerClient = new Client(loopback, settings.Vault, settings.TokenA, fixtureKey, 1, options);
+        var journal = new SyncJournal(stagePath, loopback, settings.Vault, settings.DeviceA);
+        using var writerClient = new Client(loopback, settings.Vault, settings.TokenA, fixtureKey, 1, options, journal);
         writerClient.Edit(Guid.NewGuid(), "note", "create", "synthetic-crash-recovery");
-        var queued = writerClient.SnapshotPending();
-        RecoverySpool.Save(stagePath, queued, options);
+        var queued = journal.PreparePush() ?? throw new InvalidDataException("Missing durable push batch.");
         await writerClient.SendSaved(queued);
         Environment.Exit(41);
     }
@@ -28,30 +31,34 @@ if (args is ["stage-recovery", var stagePath])
 if (args is ["resume-recovery", var resumePath])
 {
     // No writer and no vault key in the restarted process: resend exact wire
-    // bytes and idempotency key before deleting the durable test file.
-    var queued = RecoverySpool.Load(resumePath, options);
-    using var replayClient = new Client(loopback, settings.Vault, settings.TokenA, [], 0, options);
-    await replayClient.SendSaved(queued);
-    File.Delete(resumePath);
+    // bytes and idempotency key before draining the durable queue.
+    var journal = new SyncJournal(resumePath, loopback, settings.Vault, settings.DeviceA);
+    using var replayClient = new Client(loopback, settings.Vault, settings.TokenA, [], 0, options, journal);
+    Check(await replayClient.Push() == 1 && journal.PendingCount == 0, "queued mutation should survive restart");
     Console.WriteLine("PASS recovery ciphertext replay");
     return;
 }
-if (args is [var phase, var pagePath] && phase is "stage-receive" or "resume-receive")
+if (args is [var phase, var pagePath] && phase is "stage-receive" or "ack-then-exit" or "resume-receive")
 {
     var fixtureKey = Convert.FromBase64String(settings.FixtureEpochKey ?? throw new InvalidOperationException("Missing fixture key."));
     try
     {
-        using var receiver = new Client(loopback, settings.Vault, settings.TokenB, fixtureKey, 0, options);
+        var journal = new SyncJournal(pagePath, loopback, settings.Vault, settings.DeviceB);
+        using var receiver = new Client(loopback, settings.Vault, settings.TokenB, fixtureKey, 0, options, journal);
         if (phase == "stage-receive")
         {
             var page = await receiver.ReadPage();
-            receiver.ApplyRecoveryPage(page);
-            RecoverySpool.SavePage(pagePath, page, options);
+            Check(page.Changes.Length == 1 && !page.HasMore, "expected one recovery revision");
+            receiver.CommitPage(page);
+            Check(receiver.SingleValue(page.Changes[0].RecordId) == "synthetic-crash-recovery", "verified recovery note");
             Environment.Exit(42); // After local publication, before acknowledgement.
         }
-        var durable = RecoverySpool.LoadPage(pagePath, options);
-        receiver.ApplyRecoveryPage(durable);
-        await receiver.Acknowledge(durable.Cursor);
+        Check(receiver.SingleValue(settings.RecoveryRecord) == "synthetic-crash-recovery", "reopened recovery note");
+        var pendingAck = journal.ReadPendingAcknowledgement() ?? throw new InvalidDataException("Missing durable ACK.");
+        await receiver.SendAcknowledgement(pendingAck);
+        if (phase == "ack-then-exit")
+            Environment.Exit(43); // The API committed the ACK. The local receipt has not been consumed.
+        Check(journal.FinishAcknowledgement(pendingAck), "expected to consume the durable ACK");
         Check((await receiver.ReadPage()).Changes.Length == 0, "server did not advance");
         Console.WriteLine("PASS durable page restored before acknowledgement");
         return;
@@ -63,8 +70,11 @@ if (args.Length != 0) throw new InvalidOperationException("Unknown test command.
 var epochKey = RandomNumberGenerator.GetBytes(32);
 try
 {
-    using var a = new Client(loopback, settings.Vault, settings.TokenA, epochKey, 1, options);
-    using var b = new Client(loopback, settings.Vault, settings.TokenB, epochKey, 2, options);
+    var directory = settings.ClientDirectory ?? throw new InvalidDataException("Missing fixture directory.");
+    var journalA = new SyncJournal(Path.Combine(directory, "client-a.sqlite"), loopback, settings.Vault, settings.DeviceA);
+    var journalB = new SyncJournal(Path.Combine(directory, "client-b.sqlite"), loopback, settings.Vault, settings.DeviceB);
+    using var a = new Client(loopback, settings.Vault, settings.TokenA, epochKey, 1, options, journalA);
+    using var b = new Client(loopback, settings.Vault, settings.TokenB, epochKey, 2, options, journalB);
     var record = Guid.NewGuid();
     a.Edit(record, "note", "create", "synthetic-entry-v1");
     var pending = await a.Push(replayBeforeAccept: true);
@@ -108,37 +118,28 @@ static void Check(bool condition, string name)
     if (!condition) throw new InvalidOperationException(name);
 }
 
-record Settings(string Origin, Guid Vault, string TokenA, string TokenB, string? FixtureEpochKey = null);
-record Wire(Guid OperationId, Guid RecordId, Guid RevisionId, Guid[] ParentRevisions, uint KeyEpoch, string Envelope);
+record Settings(string Origin, Guid Vault, Guid DeviceA, Guid DeviceB, string TokenA, string TokenB,
+    string? FixtureEpochKey = null, string? ClientDirectory = null, Guid RecoveryRecord = default);
 record Clear(string Category, string Kind, Guid[] Parents, string? Value);
-record PullPage(int SchemaVersion, Wire[] Changes, string Cursor, bool HasMore);
-record Receipt(Guid BatchId, Guid[] AcceptedOperationIds);
 
-sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slot, JsonSerializerOptions json) : IDisposable
+sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slot, JsonSerializerOptions json,
+    SyncJournal journal) : IDisposable
 {
     private readonly HttpClient http = new(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false, UseProxy = false
     }) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(5) };
     private readonly FixtureNonceWriter writer = new(slot);
-    private readonly Dictionary<Guid, (Wire Wire, Clear Clear)> revisions = new();
-    private readonly List<Wire> pending = [];
-    public int Pending => pending.Count;
+    public int Pending => journal.PendingCount;
     private string PathFor(string suffix) => $"/sync/v1/vaults/{vault:D}/{suffix}";
 
     public void Dispose() => http.Dispose();
-    private IEnumerable<Guid> Heads(Guid record)
-    {
-        var entries = revisions.Values.Where(pair => pair.Wire.RecordId == record).ToArray();
-        return entries.Select(pair => pair.Wire.RevisionId)
-            .Except(entries.SelectMany(pair => pair.Wire.ParentRevisions));
-    }
-    public int HeadCount(Guid record) => Heads(record).Count();
-    public string? SingleValue(Guid record) => revisions[Heads(record).Single()].Clear.Value;
+    public int HeadCount(Guid record) => journal.ReadHeads(record).Count;
+    public string? SingleValue(Guid record) => Decode(journal.ReadHeads(record).Single()).Value;
 
     public void Edit(Guid record, string category, string kind, string? value)
     {
-        var parents = Heads(record).Order().ToArray();
+        var parents = journal.ReadHeads(record).Select(head => head.RevisionId).Order().ToArray();
         var revision = Guid.NewGuid();
         var clear = new Clear(category, kind, parents, value);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(clear, json);
@@ -147,26 +148,15 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
             var frame = SyncEnvelope.Encrypt(key, new(vault, record, revision, 1), bytes, writer);
             var wire = new Wire(Guid.NewGuid(), record, revision, parents, 1,
                 B64([1, .. frame.Nonce, .. frame.Tag, .. frame.Ciphertext]));
-            Apply(wire);
-            pending.Add(wire);
+            journal.CommitLocal(wire);
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private void Apply(Wire entry)
+    private Clear Decode(Wire entry)
     {
-        if (revisions.TryGetValue(entry.RevisionId, out var current))
-        {
-            if (current.Wire.OperationId != entry.OperationId || current.Wire.RecordId != entry.RecordId
-                || current.Wire.KeyEpoch != entry.KeyEpoch || current.Wire.Envelope != entry.Envelope
-                || !current.Wire.ParentRevisions.SequenceEqual(entry.ParentRevisions))
-                throw new InvalidDataException("A repeated revision changed.");
-            return;
-        }
-        if (entry.KeyEpoch != 1 || entry.ParentRevisions.Length > 8 ||
-            entry.ParentRevisions.Distinct().Count() != entry.ParentRevisions.Length ||
-            entry.ParentRevisions.Any(p => !revisions.TryGetValue(p, out var prior) || prior.Wire.RecordId != entry.RecordId))
-            throw new InvalidDataException("Unexpected causal state.");
+        if (entry.KeyEpoch != 1)
+            throw new InvalidDataException("Unexpected key epoch.");
         string base64 = entry.Envelope.Replace('-', '+').Replace('_', '/');
         var frame = Convert.FromBase64String(base64.PadRight((base64.Length + 3) / 4 * 4, '='));
         if (frame.Length < 30 || frame[0] != 1) throw new InvalidDataException("Unknown test envelope.");
@@ -182,40 +172,35 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
                 || (clear.Kind == "create") != (entry.ParentRevisions.Length == 0)
                 || (clear.Kind == "resolve" && entry.ParentRevisions.Length < 2))
                 throw new InvalidDataException("Invalid decrypted content.");
-            revisions.Add(entry.RevisionId, (entry, clear));
+            return clear;
         }
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
-    public QueuedBatch SnapshotPending()
-    {
-        if (pending.Count == 0) throw new InvalidOperationException("No queued operations.");
-        return new(Guid.NewGuid(), JsonSerializer.SerializeToUtf8Bytes(
-            new { schemaVersion = 1, changes = pending.ToArray() }, json), pending.Select(x => x.OperationId).ToArray());
-    }
-
-    public async Task SendSaved(QueuedBatch batch)
+    public async Task<SyncPushReceipt> SendSaved(PendingSyncBatch batch)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, PathFor("changes"));
         request.Headers.Authorization = new("Bearer", token);
         request.Headers.Add("X-SecurePassword-Client-Version", "1.2.0");
         request.Headers.Add("Idempotency-Key", batch.BatchId.ToString("D"));
-        request.Content = new ByteArrayContent(batch.WireBody);
+        request.Content = new ByteArrayContent(batch.Body);
         request.Content.Headers.ContentType = new("application/json");
         using var result = await http.SendAsync(request);
         result.EnsureSuccessStatusCode();
-        var receipt = await result.Content.ReadFromJsonAsync<Receipt>(json);
-        if (receipt?.BatchId != batch.BatchId || !receipt.AcceptedOperationIds.SequenceEqual(batch.Operations))
+        var receipt = await result.Content.ReadFromJsonAsync<SyncPushReceipt>(json);
+        if (receipt?.BatchId != batch.BatchId || receipt.AcceptedOperationIds is null ||
+            !receipt.AcceptedOperationIds.SequenceEqual(batch.Operations))
             throw new InvalidDataException("Incorrect receipt.");
+        return receipt;
     }
 
     public async Task<int> Push(bool replayBeforeAccept = false)
     {
-        if (pending.Count == 0) return 0;
-        var batch = SnapshotPending();
-        await SendSaved(batch);
-        if (replayBeforeAccept) await SendSaved(batch);
-        pending.Clear();
+        var batch = journal.PreparePush();
+        if (batch is null) return 0;
+        var receipt = await SendSaved(batch);
+        if (replayBeforeAccept) receipt = await SendSaved(batch);
+        if (!journal.ConfirmPush(receipt)) throw new InvalidDataException("Receipt no longer matches the durable batch.");
         return batch.Operations.Length;
     }
 
@@ -231,35 +216,25 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
         var page = await ReadPage();
         if (page.SchemaVersion != 1 || page.HasMore || string.IsNullOrEmpty(page.Cursor))
             throw new InvalidDataException("Unexpected test page.");
-        foreach (var e in page.Changes) Apply(e);
+        var pending = CommitPage(page);
         if (replayBeforeAck)
         {
             var repeated = await ReadPage();
             if (!repeated.Changes.Select(e => e.RevisionId).SequenceEqual(page.Changes.Select(e => e.RevisionId)))
                 throw new InvalidDataException("Unacknowledged page changed.");
-            foreach (var e in repeated.Changes) Apply(e);
+            foreach (var e in repeated.Changes) Decode(e);
         }
-        await Acknowledge(page.Cursor);
+        await SendAcknowledgement(pending);
+        if (!journal.FinishAcknowledgement(pending)) throw new InvalidDataException("ACK no longer matches the durable cursor.");
     }
 
-    public void ApplyRecoveryPage(PullPage page)
-    {
-        if (page.SchemaVersion != 1 || page.HasMore || page.Changes.Length != 1 ||
-            string.IsNullOrEmpty(page.Cursor))
-            throw new InvalidDataException("Expected one synthetic recovery event.");
-        foreach (var e in page.Changes) Apply(e);
-        CheckRecoveredValue(page.Changes[0].RecordId);
-    }
+    public PendingSyncAcknowledgement CommitPage(PullPage page) =>
+        journal.CommitPull(page, revision => Decode(revision));
 
-    private void CheckRecoveredValue(Guid record)
+    public async Task SendAcknowledgement(PendingSyncAcknowledgement acknowledgement)
     {
-        if (SingleValue(record) != "synthetic-crash-recovery")
-            throw new InvalidDataException("Unexpected recovery value.");
-    }
-
-    public async Task Acknowledge(string cursor)
-    {
-        using var ack = await Call(HttpMethod.Post, "acknowledgements", Guid.NewGuid(), new { cursor });
+        using var ack = await Call(HttpMethod.Post, "acknowledgements", acknowledgement.IdempotencyKey,
+            new { cursor = acknowledgement.Cursor });
         if (ack.StatusCode != HttpStatusCode.NoContent) throw new InvalidDataException("Expected 204.");
     }
 

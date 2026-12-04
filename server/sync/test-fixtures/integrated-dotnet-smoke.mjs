@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomUUID, randomBytes} from 'node:crypto';
 import {once} from 'node:events';
-import {access, mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -23,18 +23,14 @@ try {
   for (const device of [a,b]) authority.registerVerifiedDevice(vault,device,{rights,keyEpoch:1});
   const tokenA = authority.mintForVerifiedDevice(vault,a,{rights});
   const tokenB = authority.mintForVerifiedDevice(vault,b,{rights});
-  sync = createSyncHandler({enabled:true, database, verifyDevice:authority.verifyDevice});
-  server = createServer(async (req,res) => {
-    if (!await sync.handle(req,res)) { res.writeHead(404); res.end(); }
-  });
-  server.listen(0,'127.0.0.1');
-  await once(server,'listening');
+  await startServer(0);
   child = spawn('dotnet',[clientDll],{stdio:['pipe','pipe','inherit']});
   const close = once(child,'close');
   watchdog = setTimeout(()=>child.kill(),45_000);
   child.stdin.on('error',()=>{});
   child.stdin.write(JSON.stringify({
-    origin:`http://127.0.0.1:${server.address().port}`, vault, tokenA, tokenB
+    origin:`http://127.0.0.1:${server.address().port}`, vault, deviceA:a, deviceB:b,
+    tokenA, tokenB, clientDirectory:fixtureDir
   })+'\n');
   let revoked = false, checks = false;
   const lines = createInterface({input:child.stdout});
@@ -77,31 +73,51 @@ try {
     const readerToken = authority.mintForVerifiedDevice(crashVault,reader,{rights});
     const fixtureKey = randomBytes(32);
     const context = {
-      origin:`http://127.0.0.1:${server.address().port}`, vault:crashVault, tokenA:crashToken, tokenB:readerToken
+      origin:`http://127.0.0.1:${server.address().port}`, vault:crashVault,
+      deviceA:crashDevice, deviceB:reader, tokenA:crashToken, tokenB:readerToken
     };
-    const spool = join(fixtureDir,'pending.json');
+    const spool = join(fixtureDir,'pending.sqlite');
     await recoveryChild('stage-recovery',41,'',spool,fixtureKey);
-    assert.doesNotMatch(await readFile(spool,'utf8'),/synthetic-crash-recovery|master.password/i);
+    const prepared = readLocal(spool, 'SELECT id,body FROM prepared_push');
+    assert.ok(prepared);
+    assert.doesNotMatch(Buffer.from(prepared.body).toString('utf8'),/synthetic-crash-recovery|master.password/i);
     const events = db.prepare('select body from events where vault=?');
     const before = events.all(crashVault);
     assert.equal(before.length,1);
+    const port = server.address().port;
+    await new Promise(resolve => server.close(resolve));
+    sync.close();
+    await startServer(port);
     await recoveryChild('resume-recovery',0,'PASS recovery ciphertext replay',spool);
     assert.deepEqual(events.all(crashVault),before);
-    await assert.rejects(access(spool), { code:'ENOENT' });
-    console.log('PASS: client restart retried one durable ciphertext batch without re-encryption or duplicate events');
+    assert.equal(readLocal(spool,'SELECT id FROM prepared_push'),undefined);
+    assert.equal(readLocal(spool,'SELECT COUNT(*) AS n FROM outbox WHERE accepted=0').n,0);
+    const pushes = db.prepare("SELECT COUNT(*) AS n FROM receipts WHERE vault=? AND device=? AND route='push' AND batch=?");
+    assert.equal(pushes.get(crashVault,crashDevice,prepared.id).n,1);
+    console.log('PASS: client and API restart preserved request bytes and idempotency; one stored ciphertext event');
 
-    const received = join(fixtureDir,'received.json');
+    const received = join(fixtureDir,'received.sqlite');
+    context.recoveryRecord = JSON.parse(before[0].body).recordId;
     const readProgress = db.prepare('select seq from applied where vault=? and device=?');
     await recoveryChild('stage-receive',42,'',received,fixtureKey);
     assert.equal(readProgress.get(crashVault,reader),undefined);
-    const contents = await readFile(received,'utf8');
+    const contents = Buffer.from(readLocal(received,'SELECT body FROM revisions').body).toString('utf8');
     assert.doesNotMatch(contents,/synthetic-crash-recovery|master.password/i);
-    assert.deepEqual(JSON.parse(contents).changes,[JSON.parse(before[0].body)]);
+    assert.deepEqual(JSON.parse(contents),JSON.parse(before[0].body));
+    const pending = readLocal(received,'SELECT id,cursor FROM pending_ack');
+    assert.ok(pending);
+    await recoveryChild('ack-then-exit',43,'',received,fixtureKey);
+    const advanced = readProgress.get(crashVault,reader)?.seq;
+    assert.ok(advanced > 0);
+    assert.deepEqual(readLocal(received,'SELECT id,cursor FROM pending_ack'),pending);
     await recoveryChild('resume-receive',0,'PASS durable page restored before acknowledgement',received,fixtureKey);
     fixtureKey.fill(0);
-    assert.ok(readProgress.get(crashVault,reader)?.seq > 0);
-    assert.equal(await readFile(received,'utf8'),contents);
-    console.log('PASS: no ACK before durable receive; restart verified ciphertext before advancing cursor');
+    assert.equal(readProgress.get(crashVault,reader)?.seq,advanced);
+    assert.equal(readLocal(received,'SELECT id FROM pending_ack'),undefined);
+    assert.equal(Buffer.from(readLocal(received,'SELECT body FROM revisions').body).toString('utf8'),contents);
+    const acknowledgements = db.prepare("SELECT COUNT(*) AS n FROM receipts WHERE vault=? AND device=? AND route='ack' AND batch=?");
+    assert.equal(acknowledgements.get(crashVault,reader,pending.id).n,1);
+    console.log('PASS: revision and pending ACK committed together; lost ACK response replayed without advancing twice');
 
     async function recoveryChild(mode, exit, expectedOutput, file, key) {
       const job = spawn('dotnet',[clientDll,mode,file],{stdio:['pipe','pipe','inherit']});
@@ -127,4 +143,19 @@ try {
   sync?.close();
   authority.close();
   await rm(fixtureDir,{recursive:true,force:true});
+}
+
+async function startServer(port) {
+  sync = createSyncHandler({enabled:true, database, verifyDevice:authority.verifyDevice});
+  server = createServer(async (req,res) => {
+    if (!await sync.handle(req,res)) { res.writeHead(404); res.end(); }
+  });
+  server.listen(port,'127.0.0.1');
+  await once(server,'listening');
+}
+
+function readLocal(file, sql) {
+  const database = new DatabaseSync(file,{readOnly:true});
+  try { return database.prepare(sql).get(); }
+  finally { database.close(); }
 }
