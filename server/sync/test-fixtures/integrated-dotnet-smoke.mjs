@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {randomUUID, randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {access, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
@@ -70,30 +70,46 @@ try {
 
     // Fresh vault for the recovery scenario, so the first process has its own
     // independent epoch key and an empty write history.
-    const crashVault = randomUUID(), crashDevice = randomUUID();
+    const crashVault = randomUUID(), crashDevice = randomUUID(), reader = randomUUID();
     authority.registerVerifiedDevice(crashVault,crashDevice,{rights,keyEpoch:1});
     const crashToken = authority.mintForVerifiedDevice(crashVault,crashDevice,{rights});
+    authority.registerVerifiedDevice(crashVault,reader,{rights,keyEpoch:1});
+    const readerToken = authority.mintForVerifiedDevice(crashVault,reader,{rights});
+    const fixtureKey = randomBytes(32);
     const context = {
-      origin:`http://127.0.0.1:${server.address().port}`, vault:crashVault, tokenA:crashToken
+      origin:`http://127.0.0.1:${server.address().port}`, vault:crashVault, tokenA:crashToken, tokenB:readerToken
     };
     const spool = join(fixtureDir,'pending.json');
-    await recoveryChild('stage-recovery',41,'');
+    await recoveryChild('stage-recovery',41,'',spool,fixtureKey);
     assert.doesNotMatch(await readFile(spool,'utf8'),/synthetic-crash-recovery|master.password/i);
     const events = db.prepare('select body from events where vault=?');
     const before = events.all(crashVault);
     assert.equal(before.length,1);
-    await recoveryChild('resume-recovery',0,'PASS recovery ciphertext replay');
+    await recoveryChild('resume-recovery',0,'PASS recovery ciphertext replay',spool);
     assert.deepEqual(events.all(crashVault),before);
     await assert.rejects(access(spool), { code:'ENOENT' });
     console.log('PASS: client restart retried one durable ciphertext batch without re-encryption or duplicate events');
 
-    async function recoveryChild(mode, exit, expectedOutput) {
-      const job = spawn('dotnet',[clientDll,mode,spool],{stdio:['pipe','pipe','inherit']});
+    const received = join(fixtureDir,'received.json');
+    const readProgress = db.prepare('select seq from applied where vault=? and device=?');
+    await recoveryChild('stage-receive',42,'',received,fixtureKey);
+    assert.equal(readProgress.get(crashVault,reader),undefined);
+    const contents = await readFile(received,'utf8');
+    assert.doesNotMatch(contents,/synthetic-crash-recovery|master.password/i);
+    assert.deepEqual(JSON.parse(contents).changes,[JSON.parse(before[0].body)]);
+    await recoveryChild('resume-receive',0,'PASS durable page restored before acknowledgement',received,fixtureKey);
+    fixtureKey.fill(0);
+    assert.ok(readProgress.get(crashVault,reader)?.seq > 0);
+    assert.equal(await readFile(received,'utf8'),contents);
+    console.log('PASS: no ACK before durable receive; restart verified ciphertext before advancing cursor');
+
+    async function recoveryChild(mode, exit, expectedOutput, file, key) {
+      const job = spawn('dotnet',[clientDll,mode,file],{stdio:['pipe','pipe','inherit']});
       const completion = once(job,'close');
       const kill = setTimeout(()=>job.kill(),15000);
       try {
         job.stdin.on('error',()=>{});
-        job.stdin.end(JSON.stringify(context)+'\n');
+        job.stdin.end(JSON.stringify({...context,fixtureEpochKey:key?.toString('base64')})+'\n');
         let output = '';
         for await (const chunk of job.stdout) output += chunk;
         assert.deepEqual(await completion,[exit,null]);

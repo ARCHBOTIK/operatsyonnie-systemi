@@ -6,6 +6,19 @@ sealed record QueuedBatch(Guid BatchId, byte[] WireBody, Guid[] Operations);
 static class RecoverySpool
 {
     internal static void Save(string path, QueuedBatch batch, JsonSerializerOptions options)
+        => SaveAtomic(path, batch, options);
+
+    internal static void SavePage(string path, PullPage page, JsonSerializerOptions options)
+        => SaveAtomic(path, page, options);
+
+    internal static PullPage LoadPage(string path, JsonSerializerOptions options)
+    {
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length is <= 0 or > 4 * 1024 * 1024) throw new InvalidDataException("Invalid fixture page.");
+        return JsonSerializer.Deserialize<PullPage>(input, options) ?? throw new InvalidDataException("Missing fixture page.");
+    }
+
+    private static void SaveAtomic<T>(string path, T batch, JsonSerializerOptions options)
     {
         var staging = path + ".staging";
         using (var file = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))

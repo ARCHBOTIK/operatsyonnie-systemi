@@ -13,7 +13,7 @@ if (args is ["stage-recovery", var stagePath])
 {
     // Test-only process: manufacture a synthetic encrypted write, submit, then
     // behave as if killed after commit but before accepting the response.
-    var fixtureKey = RandomNumberGenerator.GetBytes(32);
+    var fixtureKey = Convert.FromBase64String(settings.FixtureEpochKey ?? throw new InvalidOperationException("Missing fixture key."));
     try
     {
         using var writerClient = new Client(loopback, settings.Vault, settings.TokenA, fixtureKey, 1, options);
@@ -35,6 +35,28 @@ if (args is ["resume-recovery", var resumePath])
     File.Delete(resumePath);
     Console.WriteLine("PASS recovery ciphertext replay");
     return;
+}
+if (args is [var phase, var pagePath] && phase is "stage-receive" or "resume-receive")
+{
+    var fixtureKey = Convert.FromBase64String(settings.FixtureEpochKey ?? throw new InvalidOperationException("Missing fixture key."));
+    try
+    {
+        using var receiver = new Client(loopback, settings.Vault, settings.TokenB, fixtureKey, 0, options);
+        if (phase == "stage-receive")
+        {
+            var page = await receiver.ReadPage();
+            receiver.ApplyRecoveryPage(page);
+            RecoverySpool.SavePage(pagePath, page, options);
+            Environment.Exit(42); // After local publication, before acknowledgement.
+        }
+        var durable = RecoverySpool.LoadPage(pagePath, options);
+        receiver.ApplyRecoveryPage(durable);
+        await receiver.Acknowledge(durable.Cursor);
+        Check((await receiver.ReadPage()).Changes.Length == 0, "server did not advance");
+        Console.WriteLine("PASS durable page restored before acknowledgement");
+        return;
+    }
+    finally { CryptographicOperations.ZeroMemory(fixtureKey); }
 }
 if (args.Length != 0) throw new InvalidOperationException("Unknown test command.");
 
@@ -86,7 +108,7 @@ static void Check(bool condition, string name)
     if (!condition) throw new InvalidOperationException(name);
 }
 
-record Settings(string Origin, Guid Vault, string TokenA, string TokenB);
+record Settings(string Origin, Guid Vault, string TokenA, string TokenB, string? FixtureEpochKey = null);
 record Wire(Guid OperationId, Guid RecordId, Guid RevisionId, Guid[] ParentRevisions, uint KeyEpoch, string Envelope);
 record Clear(string Category, string Kind, Guid[] Parents, string? Value);
 record PullPage(int SchemaVersion, Wire[] Changes, string Cursor, bool HasMore);
@@ -197,7 +219,7 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
         return batch.Operations.Length;
     }
 
-    private async Task<PullPage> ReadPage()
+    public async Task<PullPage> ReadPage()
     {
         using var r = await Call(HttpMethod.Get, "changes?limit=100");
         r.EnsureSuccessStatusCode();
@@ -217,7 +239,27 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
                 throw new InvalidDataException("Unacknowledged page changed.");
             foreach (var e in repeated.Changes) Apply(e);
         }
-        using var ack = await Call(HttpMethod.Post, "acknowledgements", Guid.NewGuid(), new { page.Cursor });
+        await Acknowledge(page.Cursor);
+    }
+
+    public void ApplyRecoveryPage(PullPage page)
+    {
+        if (page.SchemaVersion != 1 || page.HasMore || page.Changes.Length != 1 ||
+            string.IsNullOrEmpty(page.Cursor))
+            throw new InvalidDataException("Expected one synthetic recovery event.");
+        foreach (var e in page.Changes) Apply(e);
+        CheckRecoveredValue(page.Changes[0].RecordId);
+    }
+
+    private void CheckRecoveredValue(Guid record)
+    {
+        if (SingleValue(record) != "synthetic-crash-recovery")
+            throw new InvalidDataException("Unexpected recovery value.");
+    }
+
+    public async Task Acknowledge(string cursor)
+    {
+        using var ack = await Call(HttpMethod.Post, "acknowledgements", Guid.NewGuid(), new { cursor });
         if (ack.StatusCode != HttpStatusCode.NoContent) throw new InvalidDataException("Expected 204.");
     }
 
