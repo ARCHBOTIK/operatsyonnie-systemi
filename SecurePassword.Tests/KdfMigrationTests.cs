@@ -7,25 +7,22 @@ namespace SecurePassword.Tests;
 
 public class KdfMigrationTests : IDisposable
 {
+    private readonly DirectoryInfo _testDirectory = Directory.CreateTempSubdirectory("sp-kdf-migration-");
+    private readonly string? _originalAppDataDirectory = FileWorker.TestingAppDataDirectory;
     private readonly string _testKeyFileName;
     private readonly string _testKeyFilePath;
 
     public KdfMigrationTests()
     {
         _testKeyFileName = $"test_keys_{Guid.NewGuid():N}.dat";
-        _testKeyFilePath = Path.Combine(FileWorker.GetAppDataDirectory(), _testKeyFileName);
+        _testKeyFilePath = Path.Combine(_testDirectory.FullName, _testKeyFileName);
+        FileWorker.TestingAppDataDirectory = _testDirectory.FullName;
     }
 
     public void Dispose()
     {
-        try
-        {
-            if (File.Exists(_testKeyFilePath))
-                File.Delete(_testKeyFilePath);
-        }
-        catch
-        {
-        }
+        FileWorker.TestingAppDataDirectory = _originalAppDataDirectory;
+        _testDirectory.Delete(recursive: true);
     }
 
     [Fact]

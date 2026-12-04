@@ -7,14 +7,18 @@ namespace SecurePassword.Tests;
 
 public class AtomicWriteTests : IDisposable
 {
-    private readonly List<string> _testFiles = [];
+    private readonly DirectoryInfo _testDirectory = Directory.CreateTempSubdirectory("sp-atomic-write-");
+    private readonly string? _originalAppDataDirectory = FileWorker.TestingAppDataDirectory;
+
+    public AtomicWriteTests()
+    {
+        FileWorker.TestingAppDataDirectory = _testDirectory.FullName;
+    }
 
     private string CreateTestFilePath(string? fileName = null)
     {
         string name = fileName ?? $"atomic_test_{Guid.NewGuid():N}.dat";
-        string path = Path.Combine(FileWorker.GetAppDataDirectory(), name);
-        _testFiles.Add(path);
-        return path;
+        return Path.Combine(_testDirectory.FullName, name);
     }
 
     private static string ComputeSha256(byte[] data)
@@ -30,18 +34,8 @@ public class AtomicWriteTests : IDisposable
     public void Dispose()
     {
         FileWorker.TestingFailPointHook = null;
-        foreach (string file in _testFiles)
-        {
-            try
-            {
-                if (File.Exists(file))
-                    File.Delete(file);
-            }
-            catch
-            {
-            }
-        }
-        FileWorker.CleanupLeftoverTempFiles();
+        FileWorker.TestingAppDataDirectory = _originalAppDataDirectory;
+        _testDirectory.Delete(recursive: true);
     }
 
     [Fact]
