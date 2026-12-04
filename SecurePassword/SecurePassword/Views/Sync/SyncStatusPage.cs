@@ -17,12 +17,18 @@ internal sealed class SyncStatusPage : ContentPage
     private CancellationTokenSource? lifetime;
     private bool busy;
 
-    internal SyncStatusPage(ISyncStatusSource? source = null)
+    internal SyncStatusPage(VaultSessionService session, ISyncStatusSource? source = null)
     {
         this.source = source;
         Title = "Состояние синхронизации";
         SemanticProperties.SetHeadingLevel(heading,SemanticHeadingLevel.Level1);
         var close = new Button { Text = "Закрыть" };
+        var pairing = new Button { Text = "Подключение устройства" };
+        pairing.Clicked += async (_, _) =>
+        {
+            if (session.IsAuthenticated && Navigation.ModalStack.LastOrDefault() == this)
+                await Navigation.PushModalAsync(new DevicePairingPage(session));
+        };
         close.Clicked += async (_, _) =>
         {
             if (Navigation.ModalStack.LastOrDefault() == this) await Navigation.PopModalAsync();
@@ -41,7 +47,7 @@ internal sealed class SyncStatusPage : ContentPage
         Content = new ScrollView { Content = new VerticalStackLayout
         {
             Padding = 20, Spacing = 12,
-            Children = { heading, info, counters, retry, pause, resume, details, serverAddress, checkServer, serverResult, close }
+            Children = { heading, info, counters, retry, pause, resume, details, serverAddress, checkServer, serverResult, pairing, close }
         } };
     }
 

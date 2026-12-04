@@ -76,6 +76,11 @@ internal sealed class SyncServerProbe(HttpClient client)
     private async Task<JsonDocument?> ReadJsonAsync(Uri url, CancellationToken cancellationToken)
     {
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        return await ReadBoundedJsonAsync(response, cancellationToken);
+    }
+
+    internal static async Task<JsonDocument?> ReadBoundedJsonAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         if (response.StatusCode != HttpStatusCode.OK ||
             !string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase) ||
             response.Content.Headers.ContentLength > MaxReplyBytes)
@@ -95,7 +100,7 @@ internal sealed class SyncServerProbe(HttpClient client)
         contract.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number &&
         value.TryGetInt32(out int version) && version == 1;
 
-    private static bool TryParseClientVersion(string input, out Version? version)
+    internal static bool TryParseClientVersion(string input, out Version? version)
     {
         version = null;
         var components = input.Split('.');
@@ -104,7 +109,7 @@ internal sealed class SyncServerProbe(HttpClient client)
             Version.TryParse(input, out version);
     }
 
-    private static HttpClient CreateClient()
+    internal static HttpClient CreateClient()
     {
         var handler = new SocketsHttpHandler
         {

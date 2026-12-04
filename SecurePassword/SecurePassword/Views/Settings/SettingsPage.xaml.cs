@@ -92,7 +92,7 @@ public partial class SettingsPage : ContentPage
         {
             var topModal = Navigation.ModalStack.LastOrDefault();
             if (topModal is null || topModal == this)
-                await Navigation.PushModalAsync(new SyncStatusPage());
+                await Navigation.PushModalAsync(new SyncStatusPage(_session));
         }
         catch (Exception exception)
         {
