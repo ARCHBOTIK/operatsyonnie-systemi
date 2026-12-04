@@ -20,7 +20,7 @@ if (args is ["stage-recovery", var stagePath])
     try
     {
         var journal = new SyncJournal(stagePath, loopback, settings.Vault, settings.DeviceA);
-        using var writerClient = new Client(loopback, settings.Vault, settings.TokenA, fixtureKey, 1, options, journal);
+        using var writerClient = new Client(loopback, settings.Vault, settings.DeviceA, settings.TokenA, fixtureKey, 1, options, journal);
         writerClient.Edit(Guid.NewGuid(), "note", "create", "synthetic-crash-recovery");
         var queued = journal.PreparePush() ?? throw new InvalidDataException("Missing durable push batch.");
         await writerClient.SendSaved(queued);
@@ -33,7 +33,7 @@ if (args is ["resume-recovery", var resumePath])
     // No writer and no vault key in the restarted process: resend exact wire
     // bytes and idempotency key before draining the durable queue.
     var journal = new SyncJournal(resumePath, loopback, settings.Vault, settings.DeviceA);
-    using var replayClient = new Client(loopback, settings.Vault, settings.TokenA, [], 0, options, journal);
+    using var replayClient = new Client(loopback, settings.Vault, settings.DeviceA, settings.TokenA, [], 0, options, journal);
     Check(await replayClient.Push() == 1 && journal.PendingCount == 0, "queued mutation should survive restart");
     Console.WriteLine("PASS recovery ciphertext replay");
     return;
@@ -44,7 +44,7 @@ if (args is [var phase, var pagePath] && phase is "stage-receive" or "ack-then-e
     try
     {
         var journal = new SyncJournal(pagePath, loopback, settings.Vault, settings.DeviceB);
-        using var receiver = new Client(loopback, settings.Vault, settings.TokenB, fixtureKey, 0, options, journal);
+        using var receiver = new Client(loopback, settings.Vault, settings.DeviceB, settings.TokenB, fixtureKey, 0, options, journal);
         if (phase == "stage-receive")
         {
             var page = await receiver.ReadPage();
@@ -73,18 +73,18 @@ try
     var directory = settings.ClientDirectory ?? throw new InvalidDataException("Missing fixture directory.");
     var journalA = new SyncJournal(Path.Combine(directory, "client-a.sqlite"), loopback, settings.Vault, settings.DeviceA);
     var journalB = new SyncJournal(Path.Combine(directory, "client-b.sqlite"), loopback, settings.Vault, settings.DeviceB);
-    using var a = new Client(loopback, settings.Vault, settings.TokenA, epochKey, 1, options, journalA);
-    using var b = new Client(loopback, settings.Vault, settings.TokenB, epochKey, 2, options, journalB);
+    using var a = new Client(loopback, settings.Vault, settings.DeviceA, settings.TokenA, epochKey, 1, options, journalA);
+    using var b = new Client(loopback, settings.Vault, settings.DeviceB, settings.TokenB, epochKey, 2, options, journalB);
     var record = Guid.NewGuid();
     a.Edit(record, "note", "create", "synthetic-entry-v1");
     var pending = await a.Push(replayBeforeAccept: true);
-    await b.Pull();
-    Check(pending == 1 && b.SingleValue(record) == "synthetic-entry-v1", "create + replay with unchanged envelope");
+    var received = await b.Exchange();
+    Check(pending == 1 && received.Read == 1 && b.SingleValue(record) == "synthetic-entry-v1", "create + replay with unchanged envelope");
 
     b.Edit(record, "note", "update", "synthetic-entry-v2");
-    await b.Push();
-    await a.Pull();
-    Check(a.SingleValue(record) == "synthetic-entry-v2", "edit from the second client");
+    var edited = await b.Exchange();
+    await a.Exchange();
+    Check(edited.Sent == 1 && a.SingleValue(record) == "synthetic-entry-v2", "edit from the second client");
 
     a.Edit(record, "note", "update", "synthetic-offline-A");
     b.Edit(record, "note", "update", "synthetic-offline-B");
@@ -108,6 +108,10 @@ try
     Console.WriteLine("CONTROL revoke-b");
     Check(await Console.In.ReadLineAsync() == "revoked", "test authority revoked the enrolled device");
     await b.ExpectRevoked();
+    b.Edit(Guid.NewGuid(), "note", "create", "synthetic-revoked-queue");
+    try { await b.Exchange(); throw new InvalidOperationException("Revoked exchange succeeded"); }
+    catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized) { }
+    Check(b.Pending == 1, "revocation keeps the queued ciphertext local");
     await a.Pull();
     Console.WriteLine("PASS 8 fixture checks: two clients, rotation not tested");
 }
@@ -122,14 +126,16 @@ record Settings(string Origin, Guid Vault, Guid DeviceA, Guid DeviceB, string To
     string? FixtureEpochKey = null, string? ClientDirectory = null, Guid RecoveryRecord = default);
 record Clear(string Category, string Kind, Guid[] Parents, string? Value);
 
-sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slot, JsonSerializerOptions json,
-    SyncJournal journal) : IDisposable
+sealed class Client(Uri endpoint, Guid vault, Guid device, string token, byte[] key, uint slot, JsonSerializerOptions json,
+    SyncJournal journal) : IDisposable, ISyncChannel
 {
     private readonly HttpClient http = new(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false, UseProxy = false
     }) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(5) };
     private readonly FixtureNonceWriter writer = new(slot);
+    private SyncExchange? exchange;
+    public SyncScope Scope { get; } = new(endpoint, vault, device);
     public int Pending => journal.PendingCount;
     private string PathFor(string suffix) => $"/sync/v1/vaults/{vault:D}/{suffix}";
 
@@ -177,7 +183,7 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
-    public async Task<SyncPushReceipt> SendSaved(PendingSyncBatch batch)
+    public async Task<SyncPushReceipt> SendSaved(PendingSyncBatch batch, CancellationToken ct = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, PathFor("changes"));
         request.Headers.Authorization = new("Bearer", token);
@@ -185,9 +191,9 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
         request.Headers.Add("Idempotency-Key", batch.BatchId.ToString("D"));
         request.Content = new ByteArrayContent(batch.Body);
         request.Content.Headers.ContentType = new("application/json");
-        using var result = await http.SendAsync(request);
+        using var result = await http.SendAsync(request, ct);
         result.EnsureSuccessStatusCode();
-        var receipt = await result.Content.ReadFromJsonAsync<SyncPushReceipt>(json);
+        var receipt = await result.Content.ReadFromJsonAsync<SyncPushReceipt>(json, ct);
         if (receipt?.BatchId != batch.BatchId || receipt.AcceptedOperationIds is null ||
             !receipt.AcceptedOperationIds.SequenceEqual(batch.Operations))
             throw new InvalidDataException("Incorrect receipt.");
@@ -204,11 +210,11 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
         return batch.Operations.Length;
     }
 
-    public async Task<PullPage> ReadPage()
+    public async Task<PullPage> ReadPage(CancellationToken ct = default)
     {
-        using var r = await Call(HttpMethod.Get, "changes?limit=100");
+        using var r = await Call(HttpMethod.Get, "changes?limit=100", ct: ct);
         r.EnsureSuccessStatusCode();
-        return await r.Content.ReadFromJsonAsync<PullPage>(json) ?? throw new InvalidDataException("Missing page.");
+        return await r.Content.ReadFromJsonAsync<PullPage>(json, ct) ?? throw new InvalidDataException("Missing page.");
     }
 
     public async Task Pull(bool replayBeforeAck = false)
@@ -233,9 +239,28 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
 
     public async Task SendAcknowledgement(PendingSyncAcknowledgement acknowledgement)
     {
+        if (await AcknowledgeAsync(acknowledgement, default) != AcknowledgementResult.Committed)
+            throw new InvalidDataException("Expected 204.");
+    }
+
+    public Task<SyncRound> Exchange() => (exchange ??= new(journal, this, revision => Decode(revision))).RunAsync();
+
+    Task<SyncPushReceipt> ISyncChannel.SendAsync(PendingSyncBatch batch, CancellationToken ct) => SendSaved(batch, ct);
+    Task<PullPage> ISyncChannel.ReadAsync(CancellationToken ct) => ReadPage(ct);
+
+    public async Task<AcknowledgementResult> AcknowledgeAsync(PendingSyncAcknowledgement acknowledgement, CancellationToken ct)
+    {
         using var ack = await Call(HttpMethod.Post, "acknowledgements", acknowledgement.IdempotencyKey,
-            new { cursor = acknowledgement.Cursor });
-        if (ack.StatusCode != HttpStatusCode.NoContent) throw new InvalidDataException("Expected 204.");
+            new { cursor = acknowledgement.Cursor }, ct);
+        if (ack.StatusCode == HttpStatusCode.NoContent) return AcknowledgementResult.Committed;
+        if (ack.StatusCode == HttpStatusCode.Gone)
+        {
+            using var problem = await JsonDocument.ParseAsync(await ack.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            if (problem.RootElement.TryGetProperty("code", out var code) && code.GetString() == "cursor_expired")
+                return AcknowledgementResult.CursorExpired;
+        }
+        ack.EnsureSuccessStatusCode();
+        throw new InvalidDataException("Expected 204.");
     }
 
     public async Task ExpectRevoked()
@@ -244,14 +269,15 @@ sealed class Client(Uri endpoint, Guid vault, string token, byte[] key, uint slo
         if (r.StatusCode != HttpStatusCode.Unauthorized) throw new InvalidDataException("Expected 401 for a revoked credential.");
     }
 
-    private async Task<HttpResponseMessage> Call(HttpMethod method, string target, Guid? id = null, object? body = null)
+    private async Task<HttpResponseMessage> Call(HttpMethod method, string target, Guid? id = null, object? body = null,
+        CancellationToken ct = default)
     {
         using var request = new HttpRequestMessage(method, PathFor(target));
         request.Headers.Authorization = new("Bearer", token);
         request.Headers.Add("X-SecurePassword-Client-Version", "1.2.0");
         if (id is not null) request.Headers.Add("Idempotency-Key", id.Value.ToString("D"));
         if (body is not null) request.Content = JsonContent.Create(body, options: json);
-        return await http.SendAsync(request);
+        return await http.SendAsync(request, ct);
     }
 
     private static string B64(byte[] value) => Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');

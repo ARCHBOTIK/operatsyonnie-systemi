@@ -1,5 +1,6 @@
 using System.Buffers.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 
 namespace SecurePassword.SyncStorage;
@@ -11,6 +12,14 @@ public sealed record SyncPullPage(int SchemaVersion, SyncRevision[] Changes, str
 public sealed record SyncPushReceipt(Guid BatchId, Guid[] AcceptedOperationIds);
 public sealed record PendingSyncBatch(Guid BatchId, byte[] Body, Guid[] Operations);
 public sealed record PendingSyncAcknowledgement(string Cursor, Guid IdempotencyKey);
+public sealed record SyncScope(Uri Origin, Guid Vault, Guid Device);
+internal sealed record SyncPushBody(int SchemaVersion, List<SyncRevision> Changes);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true, NumberHandling = JsonNumberHandling.AllowReadingFromString)]
+[JsonSerializable(typeof(SyncRevision))]
+[JsonSerializable(typeof(SyncPushBody))]
+internal sealed partial class SyncStorageJson : JsonSerializerContext { }
 
 /// <summary>Persists authenticated encrypted revisions for one server, vault and device.</summary>
 public sealed class SyncJournal
@@ -18,9 +27,9 @@ public sealed class SyncJournal
     private const int MaxBodyBytes = 4 * 1024 * 1024;
     private const int MaxEnvelopeCharacters = 349526;
     private const int MaxBatchItems = 100;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string connectionString;
     private readonly (string Origin, string Vault, string Device) scope;
+    public SyncScope Scope { get; }
 
     public SyncJournal(string databasePath, Uri origin, Guid vault, Guid device)
     {
@@ -33,6 +42,7 @@ public sealed class SyncJournal
             vault == Guid.Empty || device == Guid.Empty)
             throw new ArgumentException("Expected a complete local path and sync scope.");
 
+        Scope = new(origin, vault, device);
         scope = (origin.AbsoluteUri, Id(vault), Id(device));
         connectionString = new SqliteConnectionStringBuilder
         {
@@ -81,7 +91,7 @@ public sealed class SyncJournal
             if (!expected.SequenceEqual(revision.ParentRevisions.Order()))
                 throw new InvalidOperationException("The record changed after its heads were read.");
 
-            var body = JsonSerializer.SerializeToUtf8Bytes(revision, Json);
+            var body = JsonSerializer.SerializeToUtf8Bytes(revision, SyncStorageJson.Default.SyncRevision);
             using var limits = Command(transaction, """
                 SELECT COUNT(*), COALESCE(SUM(length(revisions.body)),0)
                 FROM outbox JOIN revisions ON revisions.id=outbox.revision WHERE accepted=0
@@ -129,7 +139,7 @@ public sealed class SyncJournal
             return null;
 
         var key = Guid.NewGuid();
-        var request = JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 1, changes = batch }, Json);
+        var request = JsonSerializer.SerializeToUtf8Bytes(new SyncPushBody(1, batch), SyncStorageJson.Default.SyncPushBody);
         if (request.Length > MaxBodyBytes)
             throw new InvalidDataException("The prepared batch exceeds the wire limit.");
         Execute(transaction, "INSERT INTO prepared_push VALUES (1,$key,$last,$body)",
@@ -163,12 +173,13 @@ public sealed class SyncJournal
         foreach (var revision in page.Changes)
         {
             Validate(revision);
-            var body = JsonSerializer.SerializeToUtf8Bytes(revision, Json);
+            var snapshot = revision with { ParentRevisions = revision.ParentRevisions.ToArray() };
+            var body = JsonSerializer.SerializeToUtf8Bytes(snapshot, SyncStorageJson.Default.SyncRevision);
             size += body.Length + 1;
             if (size > MaxBodyBytes)
                 throw new InvalidDataException("The sync page exceeds the wire limit.");
-            authenticate(revision);
-            InsertRevision(transaction, revision, body);
+            authenticate(snapshot with { ParentRevisions = snapshot.ParentRevisions.ToArray() });
+            InsertRevision(transaction, snapshot, body);
         }
 
         var pending = new PendingSyncAcknowledgement(page.Cursor, Guid.NewGuid());
@@ -311,7 +322,7 @@ public sealed class SyncJournal
     }
 
     private static SyncRevision ParseRevision(byte[] body) =>
-        JsonSerializer.Deserialize<SyncRevision>(body, Json) ?? throw new InvalidDataException("Invalid stored revision.");
+        JsonSerializer.Deserialize(body, SyncStorageJson.Default.SyncRevision) ?? throw new InvalidDataException("Invalid stored revision.");
 
     private static bool IsBase64Url(char c) => char.IsAsciiLetterOrDigit(c) || c is '-' or '_';
 
