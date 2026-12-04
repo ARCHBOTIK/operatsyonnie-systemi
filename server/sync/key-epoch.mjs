@@ -46,6 +46,7 @@ export function openKeyEpoch({database=':memory:',now=Date.now}={}) {
   const authenticated = q(`SELECT m.role FROM epoch_devices d JOIN epoch_members m USING(vault,subject)
     WHERE d.vault=? AND d.subject=? AND d.device=? AND d.enabled=1`);
   const packageFor = q('SELECT box FROM key_envelopes WHERE vault=? AND epoch=? AND device=?');
+  const packagesFor = q('SELECT device,box FROM key_envelopes WHERE vault=? AND epoch=?');
   const mark = q('UPDATE vault_epoch SET seq=seq+1,rotating=1 WHERE vault=?');
   const due=q('SELECT subject FROM epoch_expiry WHERE vault=? AND expires_ms<=?');
   const expiry=q('SELECT expires_ms AS expiresAt FROM epoch_expiry WHERE vault=? AND subject=?');
@@ -183,8 +184,16 @@ export function openKeyEpoch({database=':memory:',now=Date.now}={}) {
       return apply(vault,()=>{
         owner(actor,vault);
         const s=state.get(vault);
-        guard(s.rotating===1 && s.seq===expectedSeq && nextEpoch===s.epoch+1,'rotation_conflict');
         const got=new Map(packages.map(row=>[row.device,row.box]));
+        if (s.rotating===0 && s.seq===expectedSeq+1 && s.epoch===nextEpoch) {
+          // A lost response can be retried while this is still the current plan.
+          const stored=packagesFor.all(vault,nextEpoch);
+          guard(got.size===packages.length && stored.length===got.size &&
+            stored.every(({device,box})=>got.has(device)&&Buffer.compare(got.get(device),box)===0),
+          'rotation_conflict');
+          return;
+        }
+        guard(s.rotating===1 && s.seq===expectedSeq && nextEpoch===s.epoch+1,'rotation_conflict');
         const expected=devices.all(vault);
         guard(got.size===packages.length && expected.length===got.size && expected.every(x=>got.has(x.device)),
           'recipient_mismatch');

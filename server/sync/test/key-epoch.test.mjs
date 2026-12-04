@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { openKeyEpoch } from '../key-epoch.mjs';
 const id=n=>'00000000-0000-4000-8000-'+n.toString(16).padStart(12,'0');
@@ -74,4 +77,28 @@ test('vault requires exact nonduplicated prepared recipients; no partial activat
   assert.deepEqual(db.inspect(owner,v),s);
   activate(db);
   assert.throws(()=>activate(db,s),/rotation_conflict/);
+});
+
+test('a completed rotation accepts the exact envelopes after reopen until the plan changes',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'sp-epoch-'));
+  const database=join(dir,'epochs.sqlite');
+  let db=openKeyEpoch({database});
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  db.provision(v,owner,box());
+  db.addVerifiedDevice(owner,v,member,'editor');
+  const plan=db.inspect(owner,v);
+  const proposed=packets(plan.recipients);
+  db.activate(owner,v,plan.seq,plan.epoch+1,proposed);
+  const committed=db.inspect(owner,v);
+  db.close();
+  db=openKeyEpoch({database});
+
+  db.activate(owner,v,plan.seq,plan.epoch+1,[...proposed].reverse());
+  assert.deepEqual(db.inspect(owner,v),committed);
+  assert.throws(()=>db.activate(member,v,plan.seq,plan.epoch+1,proposed),/access_denied/);
+  assert.throws(()=>db.activate(owner,v,plan.seq,plan.epoch+1,packets(plan.recipients)),/rotation_conflict/);
+
+  db.revokeMember(owner,v,member.subject);
+  assert.throws(()=>db.activate(owner,v,plan.seq,plan.epoch+1,proposed),/rotation_conflict/);
+  assert.equal(db.currentEnvelope(member,v),undefined);
 });
