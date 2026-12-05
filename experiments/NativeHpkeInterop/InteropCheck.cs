@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -37,6 +38,7 @@ internal static class InteropCheck
             var wrongTag = sealedPacket.ToArray();
             wrongTag[^1] ^= 1;
             Reject(() => hpke.Open(ownerPublic, receiverPrivate, info, associated, wrongTag));
+            CheckEpochBox(hpke, ownerPrivate, receiverPublic, receiverPrivate, ownerPublic);
             return sealedPacket;
         }
         finally
@@ -44,6 +46,25 @@ internal static class InteropCheck
             CryptographicOperations.ZeroMemory(ownerPrivate);
             CryptographicOperations.ZeroMemory(receiverPrivate);
         }
+    }
+
+    private static void CheckEpochBox(OpenSslHpke hpke, byte[] ownerPrivate, byte[] receiverPublic,
+        byte[] receiverPrivate, byte[] ownerPublic)
+    {
+        Check(hpke.PublicKey(ownerPrivate), ownerPublic);
+        var box = new PairingEpochBox(hpke);
+        var scope = new PairingEpochScope("https://localhost:38443", Guid.NewGuid(), Guid.NewGuid(),
+            Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)), DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds(),
+            Guid.NewGuid(), 2, new string('a', 64));
+        var epochKey = RandomNumberGenerator.GetBytes(PairingEpochBox.KeyBytes);
+        try
+        {
+            var packet = box.Seal(scope, ownerPrivate, receiverPublic, epochKey);
+            Check(box.Open(scope, ownerPublic, receiverPrivate, packet), epochKey);
+            Reject(() => box.Open(scope with { Epoch = 3 }, ownerPublic, receiverPrivate, packet));
+            Reject(() => box.Open(scope with { Fingerprint = new string('b', 64) }, ownerPublic, receiverPrivate, packet));
+        }
+        finally { CryptographicOperations.ZeroMemory(epochKey); }
     }
 
     private static byte[] Hex(JsonElement source, string name) =>

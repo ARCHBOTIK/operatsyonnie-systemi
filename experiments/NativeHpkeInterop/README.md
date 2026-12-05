@@ -32,3 +32,24 @@ dotnet run --project experiments/NativeHpkeInterop -c Release -- <absolute-libcr
 ```
 
 Each runtime opens the published ciphertext and the peer's packet, opens a freshly sealed packet, and rejects a substituted sender public key, changed HPKE `info` or corrupted tag.
+
+## Epoch offer diagnostic
+
+`PairingEpochBox` exercises the same HPKE provider with an independent, randomly generated, 32-byte synthetic epoch key. The diagnostic uses a single uniform-visibility vault. The receiving runtime supplies the sender's X25519 public key from a separately trusted source. The transport cannot choose the trusted key or the expected pairing scope. [RFC 9180, Auth mode](https://www.rfc-editor.org/rfc/rfc9180.html#section-5.1.3)
+
+The ordered `info` fields are ASCII lines with one `LF` between fields and no final `LF`.
+
+1. `SecurePassword pairing epoch offer`
+2. Envelope format version `1`
+3. Pairing version `2`
+4. `uniform-vault`
+5. Canonical HTTPS origin
+6. Vault UUID
+7. Pairing request UUID
+8. Pairing challenge in canonical base64url
+9. Pairing expiration as Unix milliseconds in decimal
+10. Owner device UUID
+11. Epoch number in decimal
+12. The reviewed v2 fingerprint of both recipient keys
+
+UUIDs use lower-case `D` format. AAD is `SecurePassword epoch key` as ASCII. The 80-byte packet concatenates a 32-byte encapsulated key and 48 bytes of authenticated ciphertext. The check derives the sender public key through OpenSSL, opens the packet, and rejects changes to the expected epoch or reviewed fingerprint. The diagnostic transfers no grant or vault data and makes no activation decision.

@@ -33,6 +33,8 @@ internal sealed unsafe class OpenSslHpke(nint library)
         (delegate* unmanaged[Cdecl]<nint, byte*, byte*, byte*, nuint, nint>)Export(library, "EVP_PKEY_new_raw_private_key_ex");
     private readonly delegate* unmanaged[Cdecl]<nint, void> freeKey =
         (delegate* unmanaged[Cdecl]<nint, void>)Export(library, "EVP_PKEY_free");
+    private readonly delegate* unmanaged[Cdecl]<nint, byte*, nuint*, int> getRawPublicKey =
+        (delegate* unmanaged[Cdecl]<nint, byte*, nuint*, int>)Export(library, "EVP_PKEY_get_raw_public_key");
     private readonly delegate* unmanaged[Cdecl]<nint, nint, int> setAuthPrivate =
         (delegate* unmanaged[Cdecl]<nint, nint, int>)Export(library, "OSSL_HPKE_CTX_set1_authpriv");
     private readonly delegate* unmanaged[Cdecl]<nint, byte*, nuint, int> setAuthPublic =
@@ -47,6 +49,21 @@ internal sealed unsafe class OpenSslHpke(nint library)
         (delegate* unmanaged[Cdecl]<nint, byte*, nuint*, byte*, nuint, byte*, nuint, int>)Export(library, "OSSL_HPKE_open");
 
     private static nint Export(nint library, string symbol) => NativeLibrary.GetExport(library, symbol);
+
+    internal byte[] PublicKey(ReadOnlySpan<byte> privateKey)
+    {
+        if (privateKey.Length != KeyBytes) throw new ArgumentException("Expected 32 X25519 private-key bytes.");
+        var key = ImportPrivate(privateKey);
+        try
+        {
+            var result = new byte[KeyBytes];
+            nuint length = KeyBytes;
+            fixed (byte* bytes = result)
+                Require(getRawPublicKey(key, bytes, &length) == 1 && length == KeyBytes);
+            return result;
+        }
+        finally { freeKey(key); }
+    }
 
     internal byte[] Seal(ReadOnlySpan<byte> ownerKey, ReadOnlySpan<byte> receiverKey, ReadOnlySpan<byte> info,
         ReadOnlySpan<byte> associated, ReadOnlySpan<byte> clear)
