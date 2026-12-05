@@ -1,0 +1,14 @@
+{
+  global:
+    OSSL_HPKE_CTX_new;
+    OSSL_HPKE_CTX_free;
+    EVP_PKEY_new_raw_private_key_ex;
+    EVP_PKEY_free;
+    OSSL_HPKE_CTX_set1_authpriv;
+    OSSL_HPKE_CTX_set1_authpub;
+    OSSL_HPKE_encap;
+    OSSL_HPKE_decap;
+    OSSL_HPKE_seal;
+    OSSL_HPKE_open;
+  local: *;
+};

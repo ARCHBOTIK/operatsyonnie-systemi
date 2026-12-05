@@ -1,0 +1,32 @@
+# OpenSSL HPKE interoperability probe
+
+This diagnostic calls the published OpenSSL 3.5 C API from .NET. It exercises RFC 9180 Auth mode with X25519, HKDF-SHA256 and AES-256-GCM. It uses public test keys and is isolated from release builds, vault storage, device pairing and the Sync API. The probe packet concatenates the encapsulated public key and ciphertext for a single message.
+
+Extract the entry with `mode=2`, `kem_id=32`, `kdf_id=1` and `aead_id=2` from the IRTF vectors into `vector.json`. Use an explicit absolute path to the test library so the probe can select the intended OpenSSL binary. [IRTF test vectors](https://github.com/cfrg/draft-irtf-cfrg-hpke/blob/master/test-vectors.json) · [OpenSSL HPKE API](https://docs.openssl.org/3.5/man3/OSSL_HPKE_CTX_new/)
+
+```text
+dotnet run --project experiments/NativeHpkeInterop -c Release -- <absolute-libcrypto-path> vector.json windows.bin -
+```
+
+For the isolated Android x86_64 AVD, build OpenSSL with the Android NDK for API 24 or later. Link its static `libcrypto.a` into `libsecurepassword_hpke_probe.so` using `--whole-archive` around the archive, `--version-script` with `exports.map` and `-z max-page-size=16384`. Keep the library in an `x86_64` directory. Build the app in `Debug` for `net10.0-android` and `android-x64`, with the following additional MSBuild properties.
+
+| Property | Value |
+| --- | --- |
+| `ApplicationId` | `com.hillariot.vaultpass.hpkeinterop1205` |
+| `CustomAfterMicrosoftCommonTargets` | Absolute path to `Android/InjectHpke.targets` in this experiment |
+| `HpkeProbeLibrary` | Absolute path to `libsecurepassword_hpke_probe.so` |
+| `EmbedAssembliesIntoApk` | `true` |
+
+Install the debug-signed APK on the dedicated AVD. Use ADB `exec-in` with `run-as com.hillariot.vaultpass.hpkeinterop1205` to put the public vector and `windows.bin` in the package's private `files` directory under the names `interop-vector.json` and `interop-windows.bin`. Run the following instrumentation and expect `PASS Android HPKE` and `INSTRUMENTATION_CODE: -1`.
+
+```text
+adb shell am instrument -w -r com.hillariot.vaultpass.hpkeinterop1205/.Runner
+```
+
+Read `files/interop-android.bin` back through ADB `exec-out` with `run-as` and use the exact bytes as `android.bin`. Open it with the Windows probe.
+
+```text
+dotnet run --project experiments/NativeHpkeInterop -c Release -- <absolute-libcrypto-path> vector.json windows-confirm.bin android.bin
+```
+
+Each runtime opens the published ciphertext and the peer's packet, opens a freshly sealed packet, and rejects a substituted sender public key, changed HPKE `info` or corrupted tag.
