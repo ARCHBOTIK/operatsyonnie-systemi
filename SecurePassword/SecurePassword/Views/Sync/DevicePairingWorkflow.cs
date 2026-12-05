@@ -11,8 +11,10 @@ internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<
 {
     private readonly SemaphoreSlim gate = new(1, 1);
 
-    internal async Task<DevicePairingProgress?> UpdateAsync(PairingOrigin? newScope, CancellationToken ct)
+    internal async Task<DevicePairingProgress?> UpdateAsync(PairingOrigin? newScope, CancellationToken ct,
+        string? recipientKey = null)
     {
+        DevicePairingClient.ValidateRecipientKey(recipientKey);
         await gate.WaitAsync(ct);
         try
         {
@@ -23,7 +25,7 @@ internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<
             {
                 scope = newScope;
                 var privateKey = key.ExportPkcs8PrivateKey();
-                try { request = new(scope.Origin, scope.Vault, Guid.NewGuid(), Convert.ToBase64String(privateKey), null); }
+                try { request = new(scope.Origin, scope.Vault, Guid.NewGuid(), Convert.ToBase64String(privateKey), null, recipientKey); }
                 finally { CryptographicOperations.ZeroMemory(privateKey); }
                 ct.ThrowIfCancellationRequested();
                 await save(JsonSerializer.Serialize(request, PairingJson.Default.LocalPairingRequest));
@@ -34,6 +36,8 @@ internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<
                 if (stored is null) return null;
                 request = JsonSerializer.Deserialize(stored, PairingJson.Default.LocalPairingRequest)
                     ?? throw new InvalidDataException("Invalid local pairing request.");
+                if (!string.Equals(request.RecipientKey, recipientKey, StringComparison.Ordinal))
+                    throw new InvalidDataException("The saved request belongs to a different recipient key.");
                 scope = PairingOrigin.Parse(request.Origin, request.Vault);
                 var privateKey = Convert.FromBase64String(request.PrivateKey);
                 try
@@ -49,14 +53,14 @@ internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<
             var challenge = request.Challenge;
             if (challenge is null)
             {
-                challenge = await transport.BeginAsync(scope, request.Id, key, ct);
+                challenge = await transport.BeginAsync(scope, request.Id, key, ct, recipientKey);
                 ct.ThrowIfCancellationRequested();
                 await save(JsonSerializer.Serialize(request with { Challenge = challenge }, PairingJson.Default.LocalPairingRequest));
             }
             else if (challenge.RequestId != request.Id)
                 throw new InvalidDataException("Invalid local pairing challenge.");
 
-            var status = await transport.ProveAsync(scope, challenge, key, ct);
+            var status = await transport.ProveAsync(scope, challenge, key, ct, recipientKey);
             return new(scope, challenge, status);
         }
         finally { gate.Release(); }

@@ -12,10 +12,12 @@ const vault=randomUUID(), ownerDevice=randomUUID(), otherDevice=randomUUID();
 const keys=()=>generateKeyPairSync('ec',{namedCurve:'prime256v1'});
 const spki=key=>key.export({type:'spki',format:'der'}).toString('base64url');
 const fingerprint=key=>createHash('sha256').update(Buffer.from(key,'base64url')).digest('hex');
+const recipientKey=()=>generateKeyPairSync('x25519').publicKey.export({format:'jwk'}).x;
 
 function signature(key,purpose,request,owner='') {
-  const data=['SecurePassword device pairing',purpose,'1',request.origin,request.vault,request.requestId,
-    request.publicKey,request.challenge,String(request.expiresAt),owner].join('\n');
+  const keys=request.version===2 ? [request.publicKey,request.recipientKey] : [request.publicKey];
+  const data=['SecurePassword device pairing',purpose,String(request.version),request.origin,request.vault,request.requestId,
+    ...keys,request.challenge,String(request.expiresAt),owner].join('\n');
   return sign('sha256',Buffer.from(data,'ascii'),{key,dsaEncoding:'ieee-p1363'}).toString('base64url');
 }
 
@@ -94,4 +96,52 @@ test('pairing validates version, origin, scope, keys and expiry',async t=>{
   assert.equal((await (await f.call('decision',cancel,f.ownerToken)).json()).state,'unavailable');
   f.tick(300_000);
   assert.equal((await f.call('proof',{...scope,signature:correct})).status,403);
+});
+
+test('v2 binds the recipient key in proof and owner decision without issuing a grant',async t=>{
+  const f=await setup(t);
+  const original=await (await f.call('challenge',f.start)).json();
+  const {publicKey,...scope}=f.start;
+  const bound={...scope,version:2,requestId:randomUUID()};
+  const encryption=recipientKey(), substitute=recipientKey();
+  const start={...bound,publicKey,recipientKey:encryption};
+  assert.equal((await f.call('challenge',{...start,recipientKey:'AA'})).status,400);
+  assert.equal((await f.call('challenge',{...bound,publicKey})).status,400);
+  assert.equal((await f.call('challenge',{...start,requestId:scope.requestId})).status,403);
+  const first=await f.call('challenge',start);
+  assert.equal(first.status,200);
+  const challenge=await first.json();
+  assert.equal(challenge.version,2);
+  assert.equal(challenge.recipientKey,encryption);
+  assert.equal((await f.call('challenge',{...start,recipientKey:substitute})).status,403);
+  assert.equal((await f.call('challenge',{...bound,version:1,publicKey})).status,403);
+  assert.equal((await f.call('challenge',{...start,version:1})).status,400);
+  assert.deepEqual(await (await f.call('challenge',f.start)).json(),original);
+
+  const receiverProof=value=>signature(f.receiver.privateKey,'receiver-proof',value);
+  const altered={...challenge,recipientKey:substitute};
+  assert.equal((await f.call('proof',{...bound,signature:receiverProof(altered)})).status,403);
+  const proof={...bound,signature:receiverProof(challenge)};
+  assert.equal((await f.call('proof',{...proof,version:1})).status,403);
+  const pending=await (await f.call('proof',proof)).json();
+  assert.deepEqual(pending,{version:2,vault,requestId:bound.requestId,expiresAt:challenge.expiresAt,state:'pending_approval'});
+
+  const keysFingerprint=createHash('sha256').update(['SecurePassword pairing keys v2',publicKey,encryption].join('\n')).digest('hex');
+  const request={...bound,fingerprint:keysFingerprint};
+  assert.equal((await f.call('review',{...request,fingerprint:fingerprint(publicKey)},f.ownerToken)).status,403);
+  const review=await (await f.call('review',request,f.ownerToken)).json();
+  assert.deepEqual(review,{...challenge,ownerDevice,fingerprint:keysFingerprint});
+  const ownerApproval=value=>signature(f.owner.privateKey,'owner-approve',value,ownerDevice);
+  const decision={...request,decision:'approve'};
+  assert.equal((await f.call('decision',{...decision,signature:ownerApproval(altered)},f.ownerToken)).status,403);
+  const approval={...decision,signature:ownerApproval(review)};
+  const receipt={...pending,state:'approval_recorded'};
+  assert.deepEqual(await (await f.call('decision',approval,f.ownerToken)).json(),receipt);
+  f.reopen();
+  assert.deepEqual(await (await f.call('challenge',start)).json(),challenge);
+  assert.deepEqual(await (await f.call('proof',proof)).json(),receipt);
+  assert.deepEqual(await (await f.call('decision',approval,f.ownerToken)).json(),receipt);
+  assert.equal((await f.read()).status,401);
+  assert.equal(f.revoke(),true);
+  assert.equal((await (await f.call('proof',proof)).json()).state,'unavailable');
 });

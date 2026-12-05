@@ -25,21 +25,24 @@ internal sealed record PairingOrigin(Uri Uri, string Origin, Guid Vault)
 }
 
 internal sealed record PairingChallenge(int Version, string Origin, Guid Vault, Guid RequestId,
-    string PublicKey, string Challenge, long ExpiresAt);
+    string PublicKey, string Challenge, long ExpiresAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecipientKey = null);
 
 internal sealed record PairingReview(int Version, string Origin, Guid Vault, Guid RequestId,
-    string PublicKey, string Challenge, long ExpiresAt, Guid OwnerDevice, string Fingerprint)
+    string PublicKey, string Challenge, long ExpiresAt, Guid OwnerDevice, string Fingerprint, string? RecipientKey = null)
 {
-    internal PairingChallenge AsChallenge() => new(Version, Origin, Vault, RequestId, PublicKey, Challenge, ExpiresAt);
+    internal PairingChallenge AsChallenge() => new(Version, Origin, Vault, RequestId, PublicKey, Challenge, ExpiresAt, RecipientKey);
 }
 
 internal sealed record PairingResponse(int Version, Guid Vault, Guid RequestId, string State, long ExpiresAt);
-internal sealed record PairingChallengeRequest(int Version, string Origin, Guid Vault, Guid RequestId, string PublicKey);
+internal sealed record PairingChallengeRequest(int Version, string Origin, Guid Vault, Guid RequestId, string PublicKey,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecipientKey = null);
 internal sealed record PairingProofRequest(int Version, string Origin, Guid Vault, Guid RequestId, string Signature);
 internal sealed record PairingReviewRequest(int Version, string Origin, Guid Vault, Guid RequestId, string Fingerprint);
 internal sealed record PairingDecisionRequest(int Version, string Origin, Guid Vault, Guid RequestId,
     string Fingerprint, string Decision, string Signature);
-internal sealed record LocalPairingRequest(string Origin, Guid Vault, Guid Id, string PrivateKey, PairingChallenge? Challenge);
+internal sealed record LocalPairingRequest(string Origin, Guid Vault, Guid Id, string PrivateKey, PairingChallenge? Challenge,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecipientKey = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
@@ -66,78 +69,98 @@ internal sealed class DevicePairingClient(HttpClient client, string clientVersio
 
     internal static string PublicKey(ECDsa key) => Base64Url.EncodeToString(key.ExportSubjectPublicKeyInfo());
 
-    internal static string Fingerprint(string publicKey) =>
-        Convert.ToHexStringLower(SHA256.HashData(Base64Url.DecodeFromChars(publicKey)));
+    internal static void ValidateRecipientKey(string? recipientKey)
+    {
+        if (recipientKey is not null && !Encoded(recipientKey, 32))
+            throw new ArgumentException("Expected an encoded X25519 public key.", nameof(recipientKey));
+    }
 
-    internal async Task<PairingChallenge> BeginAsync(PairingOrigin scope, Guid request, ECDsa key, CancellationToken ct)
+    internal static string Fingerprint(string publicKey, string? recipientKey = null)
+    {
+        var keys = recipientKey is null ? Base64Url.DecodeFromChars(publicKey) :
+            Encoding.ASCII.GetBytes($"SecurePassword pairing keys v2\n{publicKey}\n{recipientKey}");
+        return Convert.ToHexStringLower(SHA256.HashData(keys));
+    }
+
+    internal async Task<PairingChallenge> BeginAsync(PairingOrigin scope, Guid request, ECDsa key, CancellationToken ct,
+        string? recipientKey = null)
     {
         if (request == Guid.Empty) throw new ArgumentException("Expected a request ID.");
+        ValidateRecipientKey(recipientKey);
+        var version = recipientKey is null ? 1 : 2;
         var publicKey = PublicKey(key);
         var response = await SendAsync<PairingChallenge>(scope, "challenge",
-            new PairingChallengeRequest(1, scope.Origin, scope.Vault, request, publicKey), null, ct);
-        CheckChallenge(scope, request, response);
-        if (!string.Equals(response.PublicKey, publicKey, StringComparison.Ordinal))
-            throw new InvalidDataException("Pairing challenge changed the device key.");
+            new PairingChallengeRequest(version, scope.Origin, scope.Vault, request, publicKey, recipientKey), null, ct);
+        CheckReceiverChallenge(scope, request, response, publicKey, recipientKey);
         return response;
     }
 
     internal async Task<PairingResponse> ProveAsync(PairingOrigin scope, PairingChallenge challenge,
-        ECDsa key, CancellationToken ct)
+        ECDsa key, CancellationToken ct, string? recipientKey = null)
     {
-        CheckChallenge(scope, challenge.RequestId, challenge);
-        if (!string.Equals(challenge.PublicKey, PublicKey(key), StringComparison.Ordinal))
-            throw new InvalidDataException("Pairing challenge belongs to another device.");
+        CheckReceiverChallenge(scope, challenge.RequestId, challenge, PublicKey(key), recipientKey);
         var signature = Sign(key, "receiver-proof", challenge);
         var response = await SendAsync<PairingResponse>(scope, "proof",
-            new PairingProofRequest(1, scope.Origin, scope.Vault, challenge.RequestId, signature), null, ct);
+            new PairingProofRequest(challenge.Version, scope.Origin, scope.Vault, challenge.RequestId, signature), null, ct);
         return CheckState(challenge, response);
     }
 
     internal async Task<PairingReview> ReviewAsync(PairingOrigin scope, Guid request, string fingerprint,
-        string ownerToken, CancellationToken ct)
+        string ownerToken, CancellationToken ct, int version = 1)
     {
+        if (version is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(version));
         var review = await SendAsync<PairingReview>(scope, "review",
-            new PairingReviewRequest(1, scope.Origin, scope.Vault, request, fingerprint), ownerToken, ct);
-        CheckReview(scope, request, fingerprint, review);
+            new PairingReviewRequest(version, scope.Origin, scope.Vault, request, fingerprint), ownerToken, ct);
+        CheckReview(scope, request, fingerprint, review, version);
         return review;
     }
 
     internal async Task<PairingResponse> DecideAsync(PairingOrigin scope, Guid request, string confirmedFingerprint,
-        PairingReview review, bool approve, ECDsa ownerKey, string ownerToken, CancellationToken ct)
+        PairingReview review, bool approve, ECDsa ownerKey, string ownerToken, CancellationToken ct, int version = 1)
     {
-        CheckReview(scope, request, confirmedFingerprint, review);
+        CheckReview(scope, request, confirmedFingerprint, review, version);
         var decision = approve ? "approve" : "cancel";
         var signature = Sign(ownerKey, "owner-" + decision, review.AsChallenge(), review.OwnerDevice.ToString("D"));
         var response = await SendAsync<PairingResponse>(scope, "decision",
-            new PairingDecisionRequest(1, scope.Origin, scope.Vault, request, confirmedFingerprint, decision, signature), ownerToken, ct);
+            new PairingDecisionRequest(version, scope.Origin, scope.Vault, request, confirmedFingerprint, decision, signature), ownerToken, ct);
         return CheckState(review.AsChallenge(), response);
     }
 
-    private static void CheckReview(PairingOrigin scope, Guid request, string confirmedFingerprint, PairingReview review)
+    private static void CheckReview(PairingOrigin scope, Guid request, string confirmedFingerprint, PairingReview review, int version)
     {
-        CheckChallenge(scope, request, review.AsChallenge());
+        CheckChallenge(scope, request, review.AsChallenge(), version);
         if (review.OwnerDevice == Guid.Empty || !string.Equals(review.Fingerprint, confirmedFingerprint, StringComparison.Ordinal)
-            || !string.Equals(Fingerprint(review.PublicKey), confirmedFingerprint, StringComparison.Ordinal))
+            || !string.Equals(Fingerprint(review.PublicKey, review.RecipientKey), confirmedFingerprint, StringComparison.Ordinal))
             throw new InvalidDataException("Pairing review does not match the confirmed fingerprint.");
     }
 
-    private static void CheckChallenge(PairingOrigin scope, Guid request, PairingChallenge challenge)
+    private static void CheckReceiverChallenge(PairingOrigin scope, Guid request, PairingChallenge challenge,
+        string publicKey, string? recipientKey)
+    {
+        CheckChallenge(scope, request, challenge, recipientKey is null ? 1 : 2);
+        if (!string.Equals(challenge.PublicKey, publicKey, StringComparison.Ordinal) ||
+            !string.Equals(challenge.RecipientKey, recipientKey, StringComparison.Ordinal))
+            throw new InvalidDataException("Pairing challenge does not match the device keys.");
+    }
+
+    private static void CheckChallenge(PairingOrigin scope, Guid request, PairingChallenge challenge, int version)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (challenge.Version != 1 || request == Guid.Empty || challenge.RequestId != request ||
+        if (version is not (1 or 2) || challenge.Version != version || request == Guid.Empty || challenge.RequestId != request ||
             challenge.Vault != scope.Vault || !string.Equals(challenge.Origin, scope.Origin, StringComparison.Ordinal) ||
             !Encoded(challenge.Challenge, 32) || !Encoded(challenge.PublicKey, 91) ||
+            (version == 2 ? !Encoded(challenge.RecipientKey, 32) : challenge.RecipientKey is not null) ||
             challenge.ExpiresAt <= now || challenge.ExpiresAt - now > 7 * 60_000)
             throw new InvalidDataException("Pairing challenge is invalid or has expired.");
     }
 
-    private static bool Encoded(string value, int bytes) => value is not null &&
+    private static bool Encoded(string? value, int bytes) => value is not null &&
         Base64Url.IsValid(value, out int decoded) && decoded == bytes &&
         string.Equals(value, Base64Url.EncodeToString(Base64Url.DecodeFromChars(value)), StringComparison.Ordinal);
 
     private static PairingResponse CheckState(PairingChallenge challenge, PairingResponse response)
     {
-        if (response.Version != 1 || response.RequestId != challenge.RequestId || response.Vault != challenge.Vault ||
+        if (response.Version != challenge.Version || response.RequestId != challenge.RequestId || response.Vault != challenge.Vault ||
             response.ExpiresAt != challenge.ExpiresAt || response.State is not ("pending_approval" or "approval_recorded" or "unavailable"))
             throw new InvalidDataException("Pairing status does not match the request.");
         return response;
@@ -145,8 +168,9 @@ internal sealed class DevicePairingClient(HttpClient client, string clientVersio
 
     private static string Sign(ECDsa key, string purpose, PairingChallenge value, string owner = "")
     {
-        var fields = new[] { "SecurePassword device pairing", purpose, "1", value.Origin, value.Vault.ToString("D"),
-            value.RequestId.ToString("D"), value.PublicKey, value.Challenge,
+        var keys = value.RecipientKey is null ? value.PublicKey : value.PublicKey + "\n" + value.RecipientKey;
+        var fields = new[] { "SecurePassword device pairing", purpose, value.Version.ToString(CultureInfo.InvariantCulture),
+            value.Origin, value.Vault.ToString("D"), value.RequestId.ToString("D"), keys, value.Challenge,
             value.ExpiresAt.ToString(CultureInfo.InvariantCulture), owner };
         var transcript = Encoding.ASCII.GetBytes(string.Join('\n', fields));
         return Base64Url.EncodeToString(key.SignData(transcript, HashAlgorithmName.SHA256,
