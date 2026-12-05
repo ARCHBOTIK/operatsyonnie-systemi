@@ -14,21 +14,27 @@ const row=n=>({operationId:id(100+n),revisionId:id(200+n),recordId:id(300+n),
   parentRevisions:[],keyEpoch:1,envelope:randomBytes(72).toString('base64url')});
 const local= t=>{
   const root=mkdtempSync(join(tmpdir(),'sp-provider-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
-  return root;
+  const close=[];
+  t.after(async()=>{
+    for (const stop of close) await stop();
+    rmSync(root,{recursive:true,force:true});
+  });
+  return {root, start:config=>setup({root,...config},stop=>close.push(stop))};
 };
-async function setup(t, config) {
+async function setup(config, onClose) {
   const profile=openProviderProfile(config);
-  for (const v of [vault,otherVault])
-    profile.authority.registerVerifiedDevice(v,device,{rights:['read','write'],keyEpoch:1});
-  const token=profile.authority.mintForVerifiedDevice(vault,device,{rights:['read','write']});
   const server=createServer(async (req,res)=>{
     if (!await profile.handle(req,res)) {res.writeHead(404);res.end();}
   });
+  onClose(async()=>{
+    try {await new Promise(ok=>server.close(ok));}
+    finally {profile.close();}
+  });
+  for (const v of [vault,otherVault])
+    profile.authority.registerVerifiedDevice(v,device,{rights:['read','write'],keyEpoch:1});
+  const token=profile.authority.mintForVerifiedDevice(vault,device,{rights:['read','write']});
   await new Promise((ok,err)=>{server.once('error',err);server.listen(0,'127.0.0.1',ok);});
-  const close=async ()=>{await new Promise(ok=>server.close(ok));profile.close();};
-  t.after(close);
-  return {token, request:(url, {as=token, mutation, batch=5, headers={}}={})=>fetch(
+  return {token, authority:profile.authority, request:(url, {as=token, mutation, batch=5, headers={}}={})=>fetch(
     `http://127.0.0.1:${server.address().port}`+url,{
       method:mutation?'POST':'GET', redirect:'error',
       headers:{'X-SecurePassword-Client-Version':'1.2.0',Authorization:'Bearer '+as,
@@ -38,9 +44,9 @@ async function setup(t, config) {
 }
 
 test('same Sync API transports identical opaque envelopes for both providers',async t=>{
-  const root=local(t);
-  const localProfile=await setup(t,{root,provider:'self-hosted',tenant:'same-id'});
-  const managed=await setup(t,{root,provider:'managed',tenant:'same-id'});
+  const fixture=local(t);
+  const localProfile=await fixture.start({provider:'self-hosted',tenant:'same-id'});
+  const managed=await fixture.start({provider:'managed',tenant:'same-id'});
   const mutation=row(1);
   for (const service of [localProfile,managed]) {
     assert.equal((await service.request(path(vault),{mutation})).status,200);
@@ -50,9 +56,9 @@ test('same Sync API transports identical opaque envelopes for both providers',as
   assert.equal((await localProfile.request(path(vault),{as:managed.token})).status,401);
 });
 test('separate managed tenants refuse other tokens, cursors and vaults despite identical UUIDs',async t=>{
-  const root=local(t);
-  const a=await setup(t,{root,provider:'managed',tenant:'alice',maxEvents:1});
-  const b=await setup(t,{root,provider:'managed',tenant:'bob',maxEvents:2});
+  const fixture=local(t);
+  const a=await fixture.start({provider:'managed',tenant:'alice',maxEvents:1});
+  const b=await fixture.start({provider:'managed',tenant:'bob',maxEvents:2});
   const mutation=row(1);
   assert.equal((await a.request(path(vault),{mutation})).status,200);
   assert.equal((await a.request(path(vault),{mutation:row(2),batch:6})).status,503);
@@ -65,8 +71,43 @@ test('separate managed tenants refuse other tokens, cursors and vaults despite i
   assert.deepEqual(page.changes,[mutation]);
   assert.equal((await b.request('/api/v1/admin/status')).status,404);
 });
+test('pull windows include only the device epoch and ignore writes to other epochs',async t=>{
+  const service=await local(t).start({provider:'self-hosted',tenant:'epochs'});
+  const nextDevice=id(4);
+  const rights=['read','write'];
+  service.authority.registerVerifiedDevice(vault,nextDevice,{rights,keyEpoch:2});
+  const nextToken=service.authority.mintForVerifiedDevice(vault,nextDevice,{rights});
+  const changes=path(vault);
+  const firstOld=row(1), firstNew={...row(2),keyEpoch:2}, secondOld=row(3), secondNew={...row(4),keyEpoch:2};
+  assert.equal((await service.request(changes,{mutation:firstOld,batch:10})).status,200);
+  assert.equal((await service.request(changes,{as:nextToken,mutation:firstNew,batch:11})).status,200);
+  assert.equal((await service.request(changes,{mutation:secondOld,batch:12})).status,200);
+  assert.equal((await service.request(changes,{as:nextToken,mutation:secondNew,batch:13})).status,200);
+
+  const first=await service.request(changes+'?limit=1',{as:nextToken});
+  assert.equal(first.status,200);
+  const firstPage=await first.json();
+  assert.deepEqual(firstPage.changes,[firstNew]);
+  assert.equal(firstPage.hasMore,true);
+  assert.equal((await service.request(changes,{as:nextToken,mutation:row(5),batch:20})).status,409);
+  const thirdOld=row(6);
+  assert.equal((await service.request(changes,{mutation:thirdOld,batch:21})).status,200);
+  const unchanged=await service.request(changes+'?limit=1',{
+    as:nextToken,headers:{'If-None-Match':first.headers.get('etag')},
+  });
+  assert.equal(unchanged.status,304);
+  const continuation=changes+'?limit=1&cursor='+firstPage.cursor;
+  const lastPage=await (await service.request(continuation,{as:nextToken})).json();
+  assert.deepEqual(lastPage.changes,[secondNew]);
+  assert.equal(lastPage.hasMore,false);
+  assert.deepEqual((await (await service.request(changes)).json()).changes,[firstOld,secondOld,thirdOld]);
+
+  service.authority.revokeDevice(vault,nextDevice);
+  assert.equal((await service.request(continuation,{as:nextToken})).status,401);
+});
+
 test('no implicit provider, unsafe name, invalid quota or redirected profile directory',t=>{
-  const root=local(t);
+  const {root}=local(t);
   assert.throws(()=>openProviderProfile({root,tenant:'a'}),/explicit/);
   assert.throws(()=>openProviderProfile({root,provider:'managed',tenant:'../a'}),/explicit/);
   assert.throws(()=>openProviderProfile({root,provider:'managed',tenant:'a',maxEvents:0}),/explicit/);

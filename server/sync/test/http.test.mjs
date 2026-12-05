@@ -99,6 +99,16 @@ test('device rights lost while body is read cannot commit', async t=>{
   assert.deepEqual((await (await api(changes,{token:'test_read'})).json()).changes,[]);
 });
 
+test('a continuation and a new acknowledgement require the original epoch', async t=>{
+  let keyEpoch=1;
+  const api=await setup(t,{verifyDevice: token=>token==='test_write' ? {...defaultAuth.test_write,keyEpoch} : null});
+  assert.equal((await api(changes,{data:{schemaVersion:1,changes:[mutation(1)]}})).status,200);
+  const {cursor}=await (await api(changes)).json();
+  keyEpoch=2;
+  assert.equal((await api(changes+'?cursor='+cursor)).status,410);
+  assert.equal((await api(ack,{data:{cursor}})).status,410);
+});
+
 test('authorized rate limit emits Retry-After',async t=>{
   let instant=0;
   const api=await setup(t,{rateLimit:1,now:()=>instant});

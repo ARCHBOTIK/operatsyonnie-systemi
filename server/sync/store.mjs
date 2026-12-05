@@ -51,8 +51,10 @@ export function openSyncStore({database, now, maxEvents=50_000, cursorTtl=15*60_
   const priorRevision = statement('SELECT 1 FROM events WHERE vault=? AND revision=?');
   const insert = statement('INSERT INTO events(vault,device,op,revision,body) VALUES (?,?,?,?,?)');
   const progress = statement('SELECT seq FROM applied WHERE vault=? AND device=?');
-  const latest = statement('SELECT COALESCE(MAX(seq),0) AS seq FROM events WHERE vault=?');
-  const page = statement('SELECT seq,body FROM events WHERE vault=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?');
+  const latest = statement(`SELECT COALESCE(MAX(seq),0) AS seq FROM events
+    WHERE vault=? AND json_extract(body,'$.keyEpoch')=?`);
+  const page = statement(`SELECT seq,body FROM events
+    WHERE vault=? AND json_extract(body,'$.keyEpoch')=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?`);
   const count = statement('SELECT COUNT(*) AS n FROM events');
   const countReceipts = statement('SELECT COUNT(*) AS n FROM receipts');
   const usage = statement('SELECT COALESCE(SUM(length(body)),0) AS n FROM events');
@@ -61,14 +63,14 @@ export function openSyncStore({database, now, maxEvents=50_000, cursorTtl=15*60_
     DO UPDATE SET seq=MAX(applied.seq,excluded.seq)`);
 
   const tokens = new Map(), positions = new Map();
-  function position(vault,device,cursor) {
+  function position(vault,device,keyEpoch,cursor) {
     const found = tokens.get(cursor);
-    if (!found || found.vault !== vault || found.device !== device || now() >= found.expires)
+    if (!found || found.vault !== vault || found.device !== device || found.keyEpoch !== keyEpoch || now() >= found.expires)
       throw new SyncProblem(410, 'cursor_expired');
     return found;
   }
-  function nextCursor(vault,device,last,ceiling) {
-    const key = [vault,device,last,ceiling].join('/');
+  function nextCursor(vault,device,keyEpoch,last,ceiling) {
+    const key = [vault,device,keyEpoch,last,ceiling].join('/');
     const known = positions.get(key), instant = now();
     if (known && tokens.get(known).expires > instant) return known;
     for (const [token,entry] of tokens) {
@@ -76,7 +78,7 @@ export function openSyncStore({database, now, maxEvents=50_000, cursorTtl=15*60_
     }
     if (tokens.size >= 8192) throw new SyncProblem(503,'temporarily_unavailable');
     const token = randomBytes(24).toString('base64url');
-    tokens.set(token,{key,vault,device,last,ceiling,expires:instant+cursorTtl});
+    tokens.set(token,{key,vault,device,keyEpoch,last,ceiling,expires:instant+cursorTtl});
     positions.set(key,token);
     return token;
   }
@@ -127,22 +129,22 @@ export function openSyncStore({database, now, maxEvents=50_000, cursorTtl=15*60_
         return {batchId:key,acceptedOperationIds:values.map(value=>value.operationId)};
       });
     },
-    pull({vault,device},cursor,limit) {
-      const location = cursor ? position(vault,device,cursor) :
-        {last:progress.get(vault,device)?.seq ?? 0,ceiling:latest.get(vault).seq};
+    pull({vault,device,keyEpoch},cursor,limit) {
+      const location = cursor ? position(vault,device,keyEpoch,cursor) :
+        {last:progress.get(vault,device)?.seq ?? 0,ceiling:latest.get(vault,keyEpoch).seq};
       let {last,ceiling} = location, hasMore = false;
       const changes = [];
       let bytes = Buffer.byteLength(JSON.stringify({schemaVersion:1,changes:[],cursor:'x'.repeat(32),hasMore:false}));
-      for (const row of page.iterate(vault,last,ceiling,limit+1)) {
+      for (const row of page.iterate(vault,keyEpoch,last,ceiling,limit+1)) {
         const size = Buffer.byteLength(row.body) + (changes.length ? 1 : 0);
         if (changes.length === limit || bytes + size > MAX_BODY) { hasMore = true; break; }
         changes.push(JSON.parse(row.body)); bytes += size; last = row.seq;
       }
-      return {schemaVersion:1,changes,cursor:nextCursor(vault,device,last,ceiling),hasMore};
+      return {schemaVersion:1,changes,cursor:nextCursor(vault,device,keyEpoch,last,ceiling),hasMore};
     },
-    ack({vault,device},key,raw,cursor) {
+    ack({vault,device,keyEpoch},key,raw,cursor) {
       return withReceipt(vault,device,'ack',key,raw,() => {
-        setProgress.run(vault,device,position(vault,device,cursor).last);
+        setProgress.run(vault,device,position(vault,device,keyEpoch,cursor).last);
         return null;
       });
     }
