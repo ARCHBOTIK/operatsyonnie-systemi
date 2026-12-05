@@ -2,14 +2,17 @@
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'SecurePassword' And '$(Configuration)' == 'Debug' And '$(ApplicationId)' == 'com.hillariot.vaultpass.hpkeinterop1205' And '$([MSBuild]::GetTargetPlatformIdentifier($(TargetFramework)))' == 'android'">
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RunHpkeInteropProbe>true</RunHpkeInteropProbe>
+    <HpkeProbeAbi Condition="'$(RuntimeIdentifier)' == 'android-x64'">x86_64</HpkeProbeAbi>
+    <HpkeProbeAbi Condition="'$(RuntimeIdentifier)' == 'android-arm64'">arm64-v8a</HpkeProbeAbi>
   </PropertyGroup>
   <ItemGroup Condition="'$(RunHpkeInteropProbe)' == 'true'">
     <Compile Include="$(MSBuildThisFileDirectory)HpkeInstrumentation.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../OpenSslHpke.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../InteropCheck.cs" />
-    <AndroidNativeLibrary Include="$(HpkeProbeLibrary)" Abi="x86_64" />
+    <AndroidNativeLibrary Include="$(HpkeProbeLibrary)" Abi="$(HpkeProbeAbi)" Condition="'$(HpkeProbeAbi)' != ''" />
   </ItemGroup>
   <Target Name="ValidateHpkeInteropProbeLibrary" BeforeTargets="PrepareForBuild" Condition="'$(RunHpkeInteropProbe)' == 'true'">
-    <Error Condition="!Exists('$(HpkeProbeLibrary)')" Text="Provide the isolated x86_64 OpenSSL probe library via HpkeProbeLibrary." />
+    <Error Condition="'$(HpkeProbeAbi)' == ''" Text="Build the isolated OpenSSL probe for android-x64 or android-arm64." />
+    <Error Condition="!Exists('$(HpkeProbeLibrary)')" Text="Provide the isolated $(HpkeProbeAbi) OpenSSL probe library via HpkeProbeLibrary." />
   </Target>
 </Project>

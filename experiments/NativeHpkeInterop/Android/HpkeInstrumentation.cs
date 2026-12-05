@@ -22,7 +22,8 @@ public sealed class HpkeInstrumentation : Instrumentation
         using var result = new Bundle();
         try
         {
-            if (TargetContext?.PackageName != Package || Android.App.Application.ProcessName != Package)
+            if (TargetContext?.PackageName != Package ||
+                (OperatingSystem.IsAndroidVersionAtLeast(28) && Android.App.Application.ProcessName != Package))
                 throw new InvalidDataException("Expected the fixture process.");
             var files = TargetContext.FilesDir!.AbsolutePath;
             var library = NativeLibrary.Load("libsecurepassword_hpke_probe.so", GetType().Assembly, null);
@@ -33,7 +34,7 @@ public sealed class HpkeInstrumentation : Instrumentation
                 File.WriteAllBytes(Path.Combine(files, "interop-android.bin"), InteropCheck.Run(library, vector, windows));
             }
             finally { NativeLibrary.Free(library); }
-            result.PutString("stream", "\nPASS Android HPKE vector, Windows packet, native round trip and negative checks\n");
+            result.PutString("stream", $"\nPASS Android HPKE vector, Windows packet, native round trip and negative checks ({RuntimeInformation.ProcessArchitecture})\n");
             Finish(Result.Ok, result);
         }
         catch (Exception error)

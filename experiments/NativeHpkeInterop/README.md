@@ -8,7 +8,7 @@ Extract the entry with `mode=2`, `kem_id=32`, `kdf_id=1` and `aead_id=2` from th
 dotnet run --project experiments/NativeHpkeInterop -c Release -- <absolute-libcrypto-path> vector.json windows.bin -
 ```
 
-For the isolated Android x86_64 AVD, build OpenSSL with the Android NDK for API 24 or later. Link its static `libcrypto.a` into `libsecurepassword_hpke_probe.so` using `--whole-archive` around the archive, `--version-script` with `exports.map` and `-z max-page-size=16384`. Keep the library in an `x86_64` directory. Build the app in `Debug` for `net10.0-android` and `android-x64`, with the following additional MSBuild properties.
+Build OpenSSL with the Android NDK for API 24 or later. Link its static `libcrypto.a` into `libsecurepassword_hpke_probe.so` using `--whole-archive` around the archive, `--version-script` with `exports.map` and `-z max-page-size=16384`. Select `android-x64` for an `x86_64` library or `android-arm64` for an `arm64-v8a` library. Build the app in `Debug` for `net10.0-android` with one of those runtime identifiers and the following additional MSBuild properties. [OpenSSL Android build notes](https://github.com/openssl/openssl/blob/openssl-3.5.10/NOTES-ANDROID.md)
 
 | Property | Value |
 | --- | --- |
@@ -16,6 +16,8 @@ For the isolated Android x86_64 AVD, build OpenSSL with the Android NDK for API 
 | `CustomAfterMicrosoftCommonTargets` | Absolute path to `Android/InjectHpke.targets` in this experiment |
 | `HpkeProbeLibrary` | Absolute path to `libsecurepassword_hpke_probe.so` |
 | `EmbedAssembliesIntoApk` | `true` |
+
+On a Windows x64 build host, configure the same OpenSSL source with `perl Configure VC-WIN64A no-asm no-makedepend no-autoload-config no-module no-engine no-apps no-tests no-docs`. Run `nmake build_generated` and `nmake libcrypto-3-x64.dll`, then pass the built DLL by absolute path. This diagnostic uses the built-in provider with a project-local DLL. [OpenSSL Windows build notes](https://github.com/openssl/openssl/blob/openssl-3.5.10/NOTES-WINDOWS.md)
 
 Install the debug-signed APK on the dedicated AVD. Use ADB `exec-in` with `run-as com.hillariot.vaultpass.hpkeinterop1205` to put the public vector and `windows.bin` in the package's private `files` directory under the names `interop-vector.json` and `interop-windows.bin`. Run the following instrumentation and expect `PASS Android HPKE` and `INSTRUMENTATION_CODE: -1`.
 
