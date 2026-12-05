@@ -14,22 +14,47 @@ internal sealed class PairingEpochBox(OpenSslHpke hpke)
 {
     internal const int KeyBytes = 32;
     internal const int PacketBytes = 80;
+    internal const int ReceiptPacketBytes = 112;
 
     internal byte[] Seal(PairingEpochScope scope, ReadOnlySpan<byte> ownerPrivate,
         ReadOnlySpan<byte> recipientPublic, ReadOnlySpan<byte> epochKey)
     {
         if (epochKey.Length != KeyBytes) throw new ArgumentException("Expected a 32-byte epoch key.");
-        return hpke.Seal(ownerPrivate, recipientPublic, Context(scope), "SecurePassword epoch key"u8, epochKey);
+        return hpke.Seal(ownerPrivate, recipientPublic, Context(scope, "1"), "SecurePassword epoch key"u8, epochKey);
     }
 
     internal byte[] Open(PairingEpochScope scope, ReadOnlySpan<byte> trustedOwnerPublic,
         ReadOnlySpan<byte> recipientPrivate, ReadOnlySpan<byte> packet)
     {
         if (packet.Length != PacketBytes) throw new CryptographicException("Invalid epoch box length.");
-        return hpke.Open(trustedOwnerPublic, recipientPrivate, Context(scope), "SecurePassword epoch key"u8, packet);
+        return hpke.Open(trustedOwnerPublic, recipientPrivate, Context(scope, "1"), "SecurePassword epoch key"u8, packet);
     }
 
-    private static byte[] Context(PairingEpochScope value)
+    internal byte[] SealWithReceipt(PairingEpochScope scope, ReadOnlySpan<byte> ownerPrivate,
+        ReadOnlySpan<byte> recipientPublic, ReadOnlySpan<byte> epochKey, ReadOnlySpan<byte> receiptSecret)
+    {
+        if (epochKey.Length != KeyBytes || receiptSecret.Length != KeyBytes)
+            throw new ArgumentException("Expected a 32-byte epoch key and a 32-byte receipt secret.");
+        Span<byte> plaintext = stackalloc byte[KeyBytes * 2];
+        epochKey.CopyTo(plaintext);
+        receiptSecret.CopyTo(plaintext[KeyBytes..]);
+        try
+        {
+            return hpke.Seal(ownerPrivate, recipientPublic, Context(scope, "2"),
+                "SecurePassword epoch key and receipt"u8, plaintext);
+        }
+        finally { CryptographicOperations.ZeroMemory(plaintext); }
+    }
+
+    internal byte[] OpenWithReceipt(PairingEpochScope scope, ReadOnlySpan<byte> trustedOwnerPublic,
+        ReadOnlySpan<byte> recipientPrivate, ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length != ReceiptPacketBytes) throw new CryptographicException("Invalid epoch receipt box length.");
+        return hpke.Open(trustedOwnerPublic, recipientPrivate, Context(scope, "2"),
+            "SecurePassword epoch key and receipt"u8, packet);
+    }
+
+    private static byte[] Context(PairingEpochScope value, string format)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (!IsCanonicalOrigin(value.Origin) || value.Vault == Guid.Empty || value.RequestId == Guid.Empty ||
@@ -40,7 +65,7 @@ internal sealed class PairingEpochBox(OpenSslHpke hpke)
             throw new InvalidDataException("Invalid pairing epoch scope.");
 
         var numbers = CultureInfo.InvariantCulture;
-        return Encoding.ASCII.GetBytes(string.Join('\n', "SecurePassword pairing epoch offer", "1", "2",
+        return Encoding.ASCII.GetBytes(string.Join('\n', "SecurePassword pairing epoch offer", format, "2",
             "uniform-vault", value.Origin, value.Vault.ToString("D"), value.RequestId.ToString("D"), value.Challenge,
             value.ExpiresAt.ToString(numbers), value.OwnerDevice.ToString("D"), value.Epoch.ToString(numbers),
             value.Fingerprint));

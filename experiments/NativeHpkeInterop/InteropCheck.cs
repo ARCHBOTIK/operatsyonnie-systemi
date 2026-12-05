@@ -57,14 +57,30 @@ internal static class InteropCheck
             Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)), DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds(),
             Guid.NewGuid(), 2, new string('a', 64));
         var epochKey = RandomNumberGenerator.GetBytes(PairingEpochBox.KeyBytes);
+        var receiptSecret = RandomNumberGenerator.GetBytes(PairingEpochBox.KeyBytes);
         try
         {
             var packet = box.Seal(scope, ownerPrivate, receiverPublic, epochKey);
             Check(box.Open(scope, ownerPublic, receiverPrivate, packet), epochKey);
             Reject(() => box.Open(scope with { Epoch = 3 }, ownerPublic, receiverPrivate, packet));
             Reject(() => box.Open(scope with { Fingerprint = new string('b', 64) }, ownerPublic, receiverPrivate, packet));
+            var receiptPacket = box.SealWithReceipt(scope, ownerPrivate, receiverPublic, epochKey, receiptSecret);
+            var expected = new byte[PairingEpochBox.KeyBytes * 2];
+            try
+            {
+                epochKey.CopyTo(expected, 0);
+                receiptSecret.CopyTo(expected, PairingEpochBox.KeyBytes);
+                Check(box.OpenWithReceipt(scope, ownerPublic, receiverPrivate, receiptPacket), expected);
+                Reject(() => box.OpenWithReceipt(scope with { RequestId = Guid.NewGuid() }, ownerPublic, receiverPrivate, receiptPacket));
+                Reject(() => box.Open(scope, ownerPublic, receiverPrivate, receiptPacket));
+            }
+            finally { CryptographicOperations.ZeroMemory(expected); }
         }
-        finally { CryptographicOperations.ZeroMemory(epochKey); }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(epochKey);
+            CryptographicOperations.ZeroMemory(receiptSecret);
+        }
     }
 
     private static byte[] Hex(JsonElement source, string name) =>

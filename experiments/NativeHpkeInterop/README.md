@@ -53,3 +53,11 @@ The ordered `info` fields are ASCII lines with one `LF` between fields and no fi
 12. The reviewed v2 fingerprint of both recipient keys
 
 UUIDs use lower-case `D` format. AAD is `SecurePassword epoch key` as ASCII. The 80-byte packet concatenates a 32-byte encapsulated key and 48 bytes of authenticated ciphertext. The check derives the sender public key through OpenSSL, opens the packet, and rejects changes to the expected epoch or reviewed fingerprint. The diagnostic transfers no grant or vault data and makes no activation decision.
+
+## Receipt and read grant diagnostic
+
+Envelope format `2` keeps the same ordered scope fields with version `2` and sets AAD to `SecurePassword epoch key and receipt`. Its 112-byte packet carries the encapsulated key and a ciphertext over two 32-byte values in order. The first is a synthetic epoch key. The second is an independent random receipt secret. The owner submits SHA-256 of the receipt secret with the opaque packet on an already approved v2 request. The epoch key stays inside HPKE and the receiving device.
+
+The receiver signs the ASCII lines `SecurePassword pairing receipt`, `1`, canonical origin, vault UUID, request UUID, decimal epoch and the receipt secret in canonical base64url. The fixture verifies the commitment and the P-256 signature bound to the approved request before creating a read-only scope. The scope, credential hash and consumed receipt are written in one SQLite transaction. The token is derived through Node's HMAC-SHA256 with a fixture-only random server key and the immutable grant scope. Only its hash is stored in SQLite. An exact proved retry can recover the same credential and fixed expiry after a lost response. [Node.js HMAC API](https://nodejs.org/docs/latest-v24.x/api/crypto.html#cryptocreatehmacalgorithm-key-options)
+
+`server/sync/test-fixtures/verified-enrollment.mjs` supports only the disposable uniform-visibility fixture. Its credential is a short-lived bearer and can be used by a party that obtains it. The experiment leaves production enrollment, sender-constrained credentials, protected key lifecycle and activation of sync in ordinary clients to separate work. [Bearer token properties](https://www.rfc-editor.org/rfc/rfc6750.html#section-5)
