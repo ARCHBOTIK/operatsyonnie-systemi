@@ -326,7 +326,7 @@ public sealed class SyncJournal
 
     private static bool IsBase64Url(char c) => char.IsAsciiLetterOrDigit(c) || c is '-' or '_';
 
-    private static void Validate(SyncRevision revision)
+    internal static void Validate(SyncRevision revision)
     {
         if (revision is null || revision.OperationId == Guid.Empty || revision.RecordId == Guid.Empty ||
             revision.RevisionId == Guid.Empty || revision.KeyEpoch is 0 or > int.MaxValue ||
@@ -334,7 +334,9 @@ public sealed class SyncJournal
             revision.ParentRevisions.Any(id => id == Guid.Empty || id == revision.RevisionId) ||
             revision.ParentRevisions.Distinct().Count() != revision.ParentRevisions.Length ||
             revision.Envelope is null || revision.Envelope.Length is < 1 or > MaxEnvelopeCharacters ||
-            !Base64Url.IsValid(revision.Envelope, out int bytes) || bytes > 262144)
+            revision.Envelope.Any(c => !IsBase64Url(c)) ||
+            !Base64Url.IsValid(revision.Envelope, out int bytes) || bytes is < 1 or > 262144 ||
+            Base64Url.EncodeToString(Base64Url.DecodeFromChars(revision.Envelope)) != revision.Envelope)
             throw new InvalidDataException("Invalid encrypted revision.");
     }
 

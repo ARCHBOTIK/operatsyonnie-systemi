@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using SecurePassword.SyncStorage;
@@ -127,19 +126,16 @@ record Settings(string Origin, Guid Vault, Guid DeviceA, Guid DeviceB, string To
 record Clear(string Category, string Kind, Guid[] Parents, string? Value);
 
 sealed class Client(Uri endpoint, Guid vault, Guid device, string token, byte[] key, uint slot, JsonSerializerOptions json,
-    SyncJournal journal) : IDisposable, ISyncChannel
+    SyncJournal journal) : IDisposable
 {
-    private readonly HttpClient http = new(new HttpClientHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false, UseProxy = false
-    }) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(5) };
+    private readonly HttpSyncChannel channel = new(new(endpoint, vault, device), 1, "1.2.0", _ => Task.FromResult(token),
+        new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false })
+            { Timeout = TimeSpan.FromSeconds(5) });
     private readonly FixtureNonceWriter writer = new(slot);
     private SyncExchange? exchange;
-    public SyncScope Scope { get; } = new(endpoint, vault, device);
     public int Pending => journal.PendingCount;
-    private string PathFor(string suffix) => $"/sync/v1/vaults/{vault:D}/{suffix}";
 
-    public void Dispose() => http.Dispose();
+    public void Dispose() => channel.Dispose();
     public int HeadCount(Guid record) => journal.ReadHeads(record).Count;
     public string? SingleValue(Guid record) => Decode(journal.ReadHeads(record).Single()).Value;
 
@@ -183,22 +179,7 @@ sealed class Client(Uri endpoint, Guid vault, Guid device, string token, byte[] 
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
-    public async Task<SyncPushReceipt> SendSaved(PendingSyncBatch batch, CancellationToken ct = default)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Post, PathFor("changes"));
-        request.Headers.Authorization = new("Bearer", token);
-        request.Headers.Add("X-SecurePassword-Client-Version", "1.2.0");
-        request.Headers.Add("Idempotency-Key", batch.BatchId.ToString("D"));
-        request.Content = new ByteArrayContent(batch.Body);
-        request.Content.Headers.ContentType = new("application/json");
-        using var result = await http.SendAsync(request, ct);
-        result.EnsureSuccessStatusCode();
-        var receipt = await result.Content.ReadFromJsonAsync<SyncPushReceipt>(json, ct);
-        if (receipt?.BatchId != batch.BatchId || receipt.AcceptedOperationIds is null ||
-            !receipt.AcceptedOperationIds.SequenceEqual(batch.Operations))
-            throw new InvalidDataException("Incorrect receipt.");
-        return receipt;
-    }
+    public Task<SyncPushReceipt> SendSaved(PendingSyncBatch batch, CancellationToken ct = default) => channel.SendAsync(batch, ct);
 
     public async Task<int> Push(bool replayBeforeAccept = false)
     {
@@ -210,12 +191,7 @@ sealed class Client(Uri endpoint, Guid vault, Guid device, string token, byte[] 
         return batch.Operations.Length;
     }
 
-    public async Task<PullPage> ReadPage(CancellationToken ct = default)
-    {
-        using var r = await Call(HttpMethod.Get, "changes?limit=100", ct: ct);
-        r.EnsureSuccessStatusCode();
-        return await r.Content.ReadFromJsonAsync<PullPage>(json, ct) ?? throw new InvalidDataException("Missing page.");
-    }
+    public Task<PullPage> ReadPage(CancellationToken ct = default) => channel.ReadAsync(ct);
 
     public async Task Pull(bool replayBeforeAck = false)
     {
@@ -243,41 +219,16 @@ sealed class Client(Uri endpoint, Guid vault, Guid device, string token, byte[] 
             throw new InvalidDataException("Expected 204.");
     }
 
-    public Task<SyncRound> Exchange() => (exchange ??= new(journal, this, revision => Decode(revision))).RunAsync();
+    public Task<SyncRound> Exchange() => (exchange ??= new(journal, channel, revision => Decode(revision))).RunAsync();
 
-    Task<SyncPushReceipt> ISyncChannel.SendAsync(PendingSyncBatch batch, CancellationToken ct) => SendSaved(batch, ct);
-    Task<PullPage> ISyncChannel.ReadAsync(CancellationToken ct) => ReadPage(ct);
-
-    public async Task<AcknowledgementResult> AcknowledgeAsync(PendingSyncAcknowledgement acknowledgement, CancellationToken ct)
-    {
-        using var ack = await Call(HttpMethod.Post, "acknowledgements", acknowledgement.IdempotencyKey,
-            new { cursor = acknowledgement.Cursor }, ct);
-        if (ack.StatusCode == HttpStatusCode.NoContent) return AcknowledgementResult.Committed;
-        if (ack.StatusCode == HttpStatusCode.Gone)
-        {
-            using var problem = await JsonDocument.ParseAsync(await ack.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            if (problem.RootElement.TryGetProperty("code", out var code) && code.GetString() == "cursor_expired")
-                return AcknowledgementResult.CursorExpired;
-        }
-        ack.EnsureSuccessStatusCode();
-        throw new InvalidDataException("Expected 204.");
-    }
+    public Task<AcknowledgementResult> AcknowledgeAsync(PendingSyncAcknowledgement acknowledgement, CancellationToken ct) =>
+        channel.AcknowledgeAsync(acknowledgement, ct);
 
     public async Task ExpectRevoked()
     {
-        using var r = await Call(HttpMethod.Get, "changes");
-        if (r.StatusCode != HttpStatusCode.Unauthorized) throw new InvalidDataException("Expected 401 for a revoked credential.");
-    }
-
-    private async Task<HttpResponseMessage> Call(HttpMethod method, string target, Guid? id = null, object? body = null,
-        CancellationToken ct = default)
-    {
-        using var request = new HttpRequestMessage(method, PathFor(target));
-        request.Headers.Authorization = new("Bearer", token);
-        request.Headers.Add("X-SecurePassword-Client-Version", "1.2.0");
-        if (id is not null) request.Headers.Add("Idempotency-Key", id.Value.ToString("D"));
-        if (body is not null) request.Content = JsonContent.Create(body, options: json);
-        return await http.SendAsync(request, ct);
+        try { await channel.ReadAsync(default); }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized) { return; }
+        throw new InvalidDataException("Expected 401 for a revoked credential.");
     }
 
     private static string B64(byte[] value) => Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');

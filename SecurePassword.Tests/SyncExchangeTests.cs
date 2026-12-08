@@ -56,6 +56,21 @@ public sealed class SyncExchangeTests : IDisposable
     }
 
     private SyncJournal Open() => new(Path.Combine(directory.FullName, "exchange.sqlite"), scope.Origin, scope.Vault, scope.Device);
+
+    [Fact]
+    public async Task MoreThanOnePushBatchKeepsTheWorkerRunningEvenWhenThePullIsEmpty()
+    {
+        var journal = Open();
+        for (int i = 0; i < 101; i++) journal.CommitLocal(NewRevision());
+        var channel = new Channel(scope) { Page = new(1, [], "page", false) };
+        var exchange = new SyncExchange(journal, channel, _ => { });
+
+        Assert.Equal(new SyncRound(100, 0, true), await exchange.RunAsync());
+        Assert.Equal(1, Open().PendingCount);
+        Assert.Equal(new SyncRound(1, 0, false), await exchange.RunAsync());
+        Assert.Equal(0, Open().PendingCount);
+    }
+
     private static SyncRevision NewRevision() => new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), [], 1, "YQ");
     public void Dispose() => directory.Delete(recursive: true);
 

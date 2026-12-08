@@ -93,6 +93,20 @@ public sealed class SyncJournalTests : IDisposable
     }
 
     private string DatabasePath => Path.Combine(directory.FullName, "sync.sqlite");
+
+    [Theory]
+    [InlineData("YR")]
+    [InlineData("YQ==")]
+    [InlineData("YQ\n")]
+    [InlineData("A")]
+    public void NonCanonicalEnvelopesCannotEnterTheDurableOutbox(string envelope)
+    {
+        var journal = Open();
+        Assert.Throws<InvalidDataException>(() => journal.CommitLocal(NewRevision(Guid.NewGuid()) with { Envelope = envelope }));
+        Assert.Equal(0, Open().PendingCount);
+        Assert.Null(journal.PreparePush());
+    }
+
     private SyncJournal Open() => new(DatabasePath, origin, vault, device);
     private static SyncRevision NewRevision(Guid record, Guid[]? parents = null) =>
         new(Guid.NewGuid(), record, Guid.NewGuid(), parents ?? [], 1, "YQ");

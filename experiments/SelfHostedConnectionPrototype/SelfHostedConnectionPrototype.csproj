@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../SecurePassword/SyncStorage/SyncStorage.csproj" />
     <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/SyncServerProbe.cs" Link="SyncServerProbe.cs" />
   </ItemGroup>
 </Project>

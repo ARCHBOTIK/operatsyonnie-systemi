@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, symlinkSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, mkdirSync, writeFileSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -112,9 +112,16 @@ test('no implicit provider, unsafe name, invalid quota or redirected profile dir
   assert.throws(()=>openProviderProfile({root,provider:'managed',tenant:'../a'}),/explicit/);
   assert.throws(()=>openProviderProfile({root,provider:'managed',tenant:'a',maxEvents:0}),/explicit/);
   mkdirSync(join(root,'managed'));
-  symlinkSync(root,join(root,'managed','redirected'),'dir');
+  symlinkSync(root,join(root,'managed','redirected'),process.platform==='win32'?'junction':'dir');
   assert.throws(()=>openProviderProfile({root,provider:'managed',tenant:'redirected'}),/redirected/);
   mkdirSync(join(root,'managed','existing'));
-  symlinkSync(join(root,'managed','absent-db'),join(root,'managed','existing','sync.sqlite'));
+  if (process.platform==='win32') {
+    // File symlinks require a Windows privilege. A hard-linked database must
+    // also be rejected, and can be created by an ordinary test account.
+    writeFileSync(join(root,'shared-db'),'synthetic');
+    linkSync(join(root,'shared-db'),join(root,'managed','existing','sync.sqlite'));
+  } else {
+    symlinkSync(join(root,'managed','absent-db'),join(root,'managed','existing','sync.sqlite'));
+  }
   assert.throws(()=>openProviderProfile({root,provider:'managed',tenant:'existing'}),/redirected/);
 });

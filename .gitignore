@@ -14,3 +14,7 @@ SecurePassword/.vs/SecurePassword.slnx/v17/DocumentLayout.json
 SecurePassword/SecurePassword/SecurePassword.csproj.user
 /SecurePassword.Tests/bin
 /SecurePassword.Tests/obj
+/SecurePassword.Tests/TestResults
+/experiments/**/bin
+/experiments/**/obj
+/.venv-preview

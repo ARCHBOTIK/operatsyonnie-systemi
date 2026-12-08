@@ -10,6 +10,7 @@ const id=n=>'00000000-0000-4000-8000-'+n.toString(16).padStart(12,'0');
 const path=`/sync/v1/vaults/${id(1)}/changes`;
 const row=n=>({operationId:id(100+n),recordId:id(200+n),revisionId:id(300+n),parentRevisions:[],
   keyEpoch:1,envelope:Buffer.from('synthetic fixed recovery fixture').toString('base64url')});
+const fixtures=new WeakMap();
 async function start(t,pathToDb,mode) {
   const child=fork(new URL('../test-fixtures/recovery-child.mjs',import.meta.url),[pathToDb,mode],{stdio:['ignore','ignore','pipe','ipc']});
   let stderr='';
@@ -21,11 +22,13 @@ async function start(t,pathToDb,mode) {
     const timeout=setTimeout(()=>child.kill('SIGKILL'),1500);
     try { if(child.connected) child.send('stop'); await exit; } finally {clearTimeout(timeout);}
   };
-  t.after(stop);
+  fixtures.get(t).push(stop);
+  let deadline;
   const ready=await Promise.race([
     once(child,'message'),
-    exit.then(([code])=>{throw new Error(`fixture exited ${code}: ${stderr}`);})
-  ]);
+    exit.then(([code])=>{throw new Error(`fixture exited ${code}: ${stderr}`);}),
+    new Promise((_,reject)=>{deadline=setTimeout(()=>reject(new Error('Fixture did not become ready.')),3000);})
+  ]).finally(()=>clearTimeout(deadline));
   assert.ok(Number.isInteger(ready[0].port));
   const url=`http://127.0.0.1:${ready[0].port}`;
   return {stop,exit, call:(batch=null,key=1)=>fetch(url+path,{
@@ -37,7 +40,14 @@ async function start(t,pathToDb,mode) {
 }
 function database(t) {
   const temp=mkdtempSync(join(tmpdir(),'sp-recovery-'));
-  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const stops=[];
+  fixtures.set(t,stops);
+  // after hooks run in registration order. Close every child before removing
+  // its SQLite directory; Windows refuses to delete an open database.
+  t.after(async()=>{
+    try { await Promise.all(stops.map(stop=>stop())); }
+    finally { rmSync(temp,{recursive:true,force:true}); }
+  });
   return join(temp,'fixture.sqlite');
 }
 

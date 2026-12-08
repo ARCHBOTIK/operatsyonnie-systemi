@@ -5,6 +5,7 @@ import base64
 import binascii
 import json
 from pathlib import Path
+import shutil
 import subprocess
 from urllib.parse import urlsplit
 
@@ -38,11 +39,14 @@ def main():
     parser.add_argument("--audit", action="store_true",
                         help="query npm advisory API for these public dependencies, including dev dependencies")
     args = parser.parse_args()
+    npm = shutil.which("npm")
+    if npm is None:
+        raise SystemExit("npm is required for the supply-chain checks")
     args.out.mkdir(parents=True, exist_ok=True)
     lock = json.loads((ADMIN / "package-lock.json").read_text())
     locked = locked_versions(lock)
     result = subprocess.run(
-        ["npm", "sbom", "--offline", "--package-lock-only", "--sbom-format=cyclonedx"],
+        [npm, "sbom", "--offline", "--package-lock-only", "--sbom-format=cyclonedx"],
         cwd=ADMIN, check=True, stdout=subprocess.PIPE)
     sbom = json.loads(result.stdout)
     listed = {(c["name"] if not c.get("group") else c["group"] + "/" + c["name"], c["version"])
@@ -54,7 +58,7 @@ def main():
     print(f"SBOM covers {len(locked)} locked npm name/version pairs")
     if args.audit:
         result = subprocess.run(
-            ["npm", "audit", "--package-lock-only", "--audit-level=high", "--json"],
+            [npm, "audit", "--package-lock-only", "--audit-level=high", "--json"],
             cwd=ADMIN, stdout=subprocess.PIPE, timeout=120)
         (args.out / "npm-audit.json").write_bytes(result.stdout)
         data = json.loads(result.stdout)

@@ -54,7 +54,8 @@ public sealed class SyncExchange
             ct.ThrowIfCancellationRequested();
             var pending = journal.CommitPull(page, authenticate);
             var outcome = await CompleteAcknowledgementAsync(pending, ct);
-            return new(sent, page.Changes.Length, page.HasMore || outcome == AcknowledgementResult.CursorExpired);
+            return new(sent, page.Changes.Length,
+                page.HasMore || journal.PendingCount > 0 || outcome == AcknowledgementResult.CursorExpired);
         }
         finally { gate.Release(); }
     }

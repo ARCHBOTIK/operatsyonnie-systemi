@@ -36,6 +36,10 @@ def publish(target, writer):
     target = Path(target)
     if not target.is_absolute():
         raise ValueError("use an explicit absolute output path")
+    # This server helper relies on POSIX owner-only permissions and directory
+    # fsync. Refuse before creating or publishing anything on other platforms.
+    if os.name != "posix":
+        raise OSError("sync server snapshots require POSIX file and directory durability")
     temporary = tempfile.NamedTemporaryFile(prefix=".sync-", dir=target.parent, delete=False)
     draft = Path(temporary.name)
     temporary.close()

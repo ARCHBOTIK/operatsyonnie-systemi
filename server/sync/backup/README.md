@@ -7,6 +7,12 @@ device credentials, relay SQLite state, key material, or user vault backups.
 Database metadata remains sensitive even if payloads are correctly sealed.
 Do not place exports or trusted digests in public logs or buckets.
 
+Run the server snapshot helper on POSIX with directory `fsync` and owner-only
+file permissions. Other platforms are rejected before creating a draft or
+publishing an output; Windows native vault snapshots use the separate client
+migration implementation. A Windows test run checks this refusal and skips
+the four POSIX restore checks. It does not establish server restore acceptance.
+
 Pause writes and isolate test data when performing a restore drill. Take a
 versioned backup with `capture(source, absolute_new_path)`. The helper
 creates a SQLite backup, checks recognized schema and integrity, writes with

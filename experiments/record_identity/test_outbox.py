@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -81,7 +82,7 @@ os._exit(37)
         client.db.rollback()
 
     def test_upgrade_queues_existing_journal_once(self):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.executescript(DDL)
             db.execute("INSERT INTO records VALUES('v','r','rev')")
             db.execute("INSERT INTO changes VALUES('v','d','op','r','rev',NULL,'create',1,X'FF')")

@@ -1,3 +1,5 @@
+from contextlib import closing
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -6,6 +8,7 @@ import unittest
 
 from snapshot import capture, restore_verified
 
+@unittest.skipUnless(os.name == "posix", "server snapshots require POSIX directory fsync and owner-only permissions")
 class BackupChecks(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -31,7 +34,7 @@ class BackupChecks(unittest.TestCase):
     def test_roundtrip_contains_events_receipts_cursors(self):
         value=capture(self.origin,self.archive)
         restore_verified(self.archive,value,self.restored)
-        with sqlite3.connect(self.origin) as before,sqlite3.connect(self.restored) as after:
+        with closing(sqlite3.connect(self.origin)) as before,closing(sqlite3.connect(self.restored)) as after:
             for table,count in [('events',1),('receipts',2),('applied',1)]:
                 rows=list(after.execute(f'SELECT * FROM {table}'))
                 self.assertEqual(len(rows),count)
@@ -51,15 +54,28 @@ class BackupChecks(unittest.TestCase):
         self.assertEqual(self.origin.read_bytes(),old)
 
     def test_disallows_mixed_credential_database(self):
-        with sqlite3.connect(self.origin) as conn:
+        with closing(sqlite3.connect(self.origin)) as conn:
             conn.execute('CREATE TABLE device_credentials(digest BLOB)')
         with self.assertRaisesRegex(ValueError,'standalone'):
             capture(self.origin,self.archive)
         self.assertFalse(self.archive.exists())
 
     def test_refuses_unreviewed_column_in_existing_table(self):
-        with sqlite3.connect(self.origin) as conn:
+        with closing(sqlite3.connect(self.origin)) as conn:
             conn.execute('ALTER TABLE receipts ADD COLUMN secret BLOB')
         with self.assertRaisesRegex(ValueError,'extension'):
             capture(self.origin,self.archive)
         self.assertFalse(self.archive.exists())
+
+
+@unittest.skipIf(os.name == "posix", "POSIX snapshots are covered by BackupChecks")
+class UnsupportedPlatformChecks(unittest.TestCase):
+    def test_refusal_precedes_any_writer_or_publication(self):
+        from snapshot import publish
+        with tempfile.TemporaryDirectory() as work:
+            target = Path(work) / "snapshot.db"
+            def unexpected_writer(_):
+                self.fail("unsupported platforms must not begin a snapshot")
+            with self.assertRaisesRegex(OSError, "POSIX"):
+                publish(target, unexpected_writer)
+            self.assertEqual(list(Path(work).iterdir()), [])

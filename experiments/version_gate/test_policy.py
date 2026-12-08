@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -52,7 +53,7 @@ class CompatibilityChecks(unittest.TestCase):
         self.assertIsNone(self.model.db.execute("SELECT 1 FROM sqlite_schema WHERE name='sidecar'").fetchone())
         self.model.migrate()
         self.model.rollback_empty()
-        with sqlite3.connect(self.path) as reopened:
+        with closing(sqlite3.connect(self.path)) as reopened:
             self.assertEqual(reopened.execute("SELECT envelope FROM old_vault").fetchone(),(b"\x12\x34",))
 
     def test_disabling_flags_keeps_committed_data_and_refuses_destructive_down(self):

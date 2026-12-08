@@ -1,7 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
+using SecurePassword.SyncStorage;
 using System.Text.Json;
 
 namespace SecurePassword.Views.Sync;
@@ -109,22 +108,5 @@ internal sealed class SyncServerProbe(HttpClient client)
             Version.TryParse(input, out version);
     }
 
-    internal static HttpClient CreateClient()
-    {
-        var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseCookies = false,
-            UseProxy = false,
-            ConnectTimeout = TimeSpan.FromSeconds(5),
-        };
-        handler.SslOptions.CertificateChainPolicy = new X509ChainPolicy
-        {
-            DisableCertificateDownloads = true,
-            RevocationMode = X509RevocationMode.Offline,
-            RevocationFlag = X509RevocationFlag.ExcludeRoot,
-        };
-        handler.SslOptions.CertificateChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1"));
-        return new HttpClient(handler);
-    }
+    internal static HttpClient CreateClient() => SyncHttpTransport.CreateClient();
 }
