@@ -7,6 +7,15 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../SecurePassword/SyncStorage/SyncStorage.csproj" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/DevicePairingClient.cs" Link="DevicePairingClient.cs" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/DevicePairingWorkflow.cs" Link="DevicePairingWorkflow.cs" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/DeviceEnrollmentWorkflow.cs" Link="DeviceEnrollmentWorkflow.cs" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/NonceWriterSession.cs" Link="NonceWriterSession.cs" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/DeviceRotationWorkflow.cs" Link="DeviceRotationWorkflow.cs" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/OwnerBootstrap.cs" Link="OwnerBootstrap.cs" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/OwnerEnrollmentWorkflow.cs" Link="OwnerEnrollmentWorkflow.cs" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/SyncServerProbe.cs" Link="SyncServerProbe.cs" />
     <Compile Remove="Android/HpkeInstrumentation.cs" />
   </ItemGroup>
 </Project>

@@ -40,7 +40,7 @@ test('local HTTP fixture implements each published method, not future enrollment
   assert.equal((await call(base+'/acknowledgements',{cursor})).status,204);
   observed.add('post /sync/v1/vaults/{vaultId}/acknowledgements');
   const declared=Object.entries(contract.paths).flatMap(([path,value]) =>
-    Object.keys(value).filter(key=>['get','post','patch','delete','put'].includes(key)).map(key=>key+' '+path));
+    Object.keys(value).filter(key=>['get','post','patch','delete','put'].includes(key)&&!value[key]['x-enrollment-required']&&!value[key]['x-rotation-required']).map(key=>key+' '+path));
   assert.deepEqual([...observed].sort(),declared.sort());
   assert.equal((await call(base+'/devices',{})).status,404);
   assert.equal((await call('/api/v1/admin/status')).status,404);

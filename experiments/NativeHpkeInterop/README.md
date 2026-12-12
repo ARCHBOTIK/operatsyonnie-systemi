@@ -1,6 +1,6 @@
 # OpenSSL HPKE interoperability probe
 
-This diagnostic calls the published OpenSSL 3.5 C API from .NET. It exercises RFC 9180 Auth mode with X25519, HKDF-SHA256 and AES-256-GCM. It uses public test keys and is isolated from release builds, vault storage, device pairing and the Sync API. The probe packet concatenates the encapsulated public key and ciphertext for a single message.
+This diagnostic calls the shared SyncStorage OpenSSL 3.5 adapter. It exercises RFC 9180 Auth mode with X25519, HKDF-SHA256 and AES-256-GCM. It uses public test keys. Instrumentation and synthetic transport/store doubles remain isolated from release builds. The probe packet concatenates the encapsulated public key and ciphertext for a single message. `OpenSslHpke` and `PairingEpochBox` now live in `SecurePassword/SyncStorage/Hpke/`; their agreed packet/context are unchanged.
 
 Extract the entry with `mode=2`, `kem_id=32`, `kdf_id=1` and `aead_id=2` from the IRTF vectors into `vector.json`. Use an explicit absolute path to the test library so the probe can select the intended OpenSSL binary. [IRTF test vectors](https://github.com/cfrg/draft-irtf-cfrg-hpke/blob/master/test-vectors.json) · [OpenSSL HPKE API](https://docs.openssl.org/3.5/man3/OSSL_HPKE_CTX_new/)
 
@@ -8,18 +8,31 @@ Extract the entry with `mode=2`, `kem_id=32`, `kdf_id=1` and `aead_id=2` from th
 dotnet run --project experiments/NativeHpkeInterop -c Release -- <absolute-libcrypto-path> vector.json windows.bin -
 ```
 
-Build OpenSSL with the Android NDK for API 24 or later. Link its static `libcrypto.a` into `libsecurepassword_hpke_probe.so` using `--whole-archive` around the archive, `--version-script` with `exports.map` and `-z max-page-size=16384`. Select `android-x64` for an `x86_64` library or `android-arm64` for an `arm64-v8a` library. Build the app in `Debug` for `net10.0-android` with one of those runtime identifiers and the following additional MSBuild properties. [OpenSSL Android build notes](https://github.com/openssl/openssl/blob/openssl-3.5.10/NOTES-ANDROID.md)
+The optional fifth argument selects the expected exact library version (`3.5.9`
+for the legacy host diagnostic by default; pass `3.5.10` for the newly built
+provider). The Windows runner verifies the selected file hash for that invocation,
+uses a separate OpenSSL library context and also checks actual X25519 generation,
+v2 Workflow persistence/resume, Auth epoch receipt and substituted-key rejection.
+Transport/protected-store doubles in this smoke do not prove native SecureStorage.
+No host DLL is promoted into the production approved-artifact catalog by this test.
+
+A checked-in public subset is available at
+`Vectors/auth-x25519-aes256.json`, with the upstream file SHA-256 and extraction
+criteria. It contains only the first single-shot message; this adapter deliberately
+does not expose HPKE sequence/nonce overrides for later messages in a context.
+
+Follow the [Release recipe](../../native/hpke/README.md) for OpenSSL 3.5.10, NDK r27c and API 24. Select `android-x64` for an `x86_64` library or `android-arm64` for an `arm64-v8a` library. Build the isolated app in `Debug` for `net10.0-android` with one of those runtime identifiers and the following additional MSBuild properties. [OpenSSL Android build notes](https://github.com/openssl/openssl/blob/openssl-3.5.10/NOTES-ANDROID.md)
 
 | Property | Value |
 | --- | --- |
 | `ApplicationId` | `com.hillariot.vaultpass.hpkeinterop1205` |
 | `CustomAfterMicrosoftCommonTargets` | Absolute path to `Android/InjectHpke.targets` in this experiment |
-| `HpkeProbeLibrary` | Absolute path to `libsecurepassword_hpke_probe.so` |
+| `HpkeProbeLibrary` | Absolute path to `libsecurepassword_hpke.so` |
 | `EmbedAssembliesIntoApk` | `true` |
 
-On a Windows x64 build host, configure the same OpenSSL source with `perl Configure VC-WIN64A no-asm no-makedepend no-autoload-config no-module no-engine no-apps no-tests no-docs`. Run `nmake build_generated` and `nmake libcrypto-3-x64.dll`, then pass the built DLL by absolute path. This diagnostic uses the built-in provider with a project-local DLL. [OpenSSL Windows build notes](https://github.com/openssl/openssl/blob/openssl-3.5.10/NOTES-WINDOWS.md)
+On Windows x64 use the ASM build in `scripts/native/build-hpke-windows.ps1`. The no-asm diagnostic is excluded from release acceptance. [OpenSSL Windows build notes](https://github.com/openssl/openssl/blob/openssl-3.5.10/NOTES-WINDOWS.md)
 
-Install the debug-signed APK on the dedicated AVD. Use ADB `exec-in` with `run-as com.hillariot.vaultpass.hpkeinterop1205` to put the public vector and `windows.bin` in the package's private `files` directory under the names `interop-vector.json` and `interop-windows.bin`. Run the following instrumentation and expect `PASS Android HPKE` and `INSTRUMENTATION_CODE: -1`.
+Use `bash scripts/native/hpke-device.sh <isolated.apk> <libsecurepassword_hpke.so> windows.bin android.bin` from the repository root on the dedicated device. This also supplies `interop-sha256.txt` for the packaged library. The underlying instrumentation command is shown below.
 
 ```text
 adb shell am instrument -w -r com.hillariot.vaultpass.hpkeinterop1205/.Runner
@@ -28,7 +41,7 @@ adb shell am instrument -w -r com.hillariot.vaultpass.hpkeinterop1205/.Runner
 Read `files/interop-android.bin` back through ADB `exec-out` with `run-as` and use the exact bytes as `android.bin`. Open it with the Windows probe.
 
 ```text
-dotnet run --project experiments/NativeHpkeInterop -c Release -- <absolute-libcrypto-path> vector.json windows-confirm.bin android.bin
+dotnet run --project experiments/NativeHpkeInterop -c Release -- <absolute-libcrypto-path> vector.json windows-confirm.bin android.bin 3.5.10
 ```
 
 Each runtime opens the published ciphertext and the peer's packet, opens a freshly sealed packet, and rejects a substituted sender public key, changed HPKE `info` or corrupted tag.

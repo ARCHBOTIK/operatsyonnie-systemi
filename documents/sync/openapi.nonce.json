@@ -1,0 +1,277 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SecurePassword independent nonce authority",
+    "version": "1.0.0-proposed-runtime",
+    "description": "Opt-in handler; external DynamoDB/IAM acceptance and production mounting pending."
+  },
+  "servers": [
+    {
+      "url": "https://nonce.example.invalid"
+    }
+  ],
+  "security": [
+    {
+      "deviceBearer": []
+    }
+  ],
+  "paths": {
+    "/writers/register": {
+      "post": {
+        "operationId": "registerNonceWriter",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-SecurePassword-Client-Version",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriterRegistration"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed exact binding; advance burns the counter before response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriterBinding"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable, unauthorized, stale or uncertain; no nonce may be used."
+          }
+        }
+      }
+    },
+    "/writers/advance": {
+      "post": {
+        "operationId": "advanceNonceWriter",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-SecurePassword-Client-Version",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriterAdvance"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed exact binding; advance burns the counter before response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriterAdvanceReceipt"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable, unauthorized, stale or uncertain; no nonce may be used."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "deviceBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "WriterRegistration": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "epoch",
+          "keyId",
+          "budget",
+          "requestId"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "keyId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "WriterAdvance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "epoch",
+          "keyId",
+          "budget",
+          "writer",
+          "expectedCounter"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "keyId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "writer": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "expectedCounter": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967294
+          }
+        }
+      },
+      "WriterBinding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "authorityId",
+          "vault",
+          "epoch",
+          "keyId",
+          "budget",
+          "writer"
+        ],
+        "properties": {
+          "authorityId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "keyId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "writer": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        }
+      },
+      "WriterAdvanceReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "authorityId",
+          "vault",
+          "epoch",
+          "keyId",
+          "budget",
+          "writer",
+          "counter"
+        ],
+        "properties": {
+          "authorityId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "keyId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "writer": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "counter": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        }
+      }
+    }
+  }
+}

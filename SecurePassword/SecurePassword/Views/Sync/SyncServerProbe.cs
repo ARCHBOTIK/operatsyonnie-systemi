@@ -78,17 +78,18 @@ internal sealed class SyncServerProbe(HttpClient client)
         return await ReadBoundedJsonAsync(response, cancellationToken);
     }
 
-    internal static async Task<JsonDocument?> ReadBoundedJsonAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    internal static async Task<JsonDocument?> ReadBoundedJsonAsync(HttpResponseMessage response, CancellationToken cancellationToken, int maxBytes = MaxReplyBytes)
     {
+        if (maxBytes is < 1 or > 131072) throw new ArgumentOutOfRangeException(nameof(maxBytes));
         if (response.StatusCode != HttpStatusCode.OK ||
             !string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase) ||
-            response.Content.Headers.ContentLength > MaxReplyBytes)
+            response.Content.Headers.ContentLength > maxBytes)
             return null;
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        var buffer = new byte[MaxReplyBytes + 1];
+        var buffer = new byte[maxBytes + 1];
         int size = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, cancellationToken);
-        if (size > MaxReplyBytes)
+        if (size > maxBytes)
             return null;
 
         try { return JsonDocument.Parse(buffer.AsMemory(0, size)); }

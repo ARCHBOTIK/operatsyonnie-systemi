@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Buffers.Text;
+using SecurePassword.SyncStorage;
 
 namespace SecurePassword.Views.Sync;
 
@@ -7,7 +9,8 @@ internal sealed record DevicePairingProgress(PairingOrigin Scope, PairingChallen
 
 // Store one pending receiver identity in the platform's protected storage. An explicit
 // new request replaces it. Losing the response to the first POST keeps the same request ID.
-internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<Task<string?>> read, Func<string, Task> save)
+internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<Task<string?>> read, Func<string, Task> save,
+    IAuthenticatedHpke? hpke = null)
 {
     private readonly SemaphoreSlim gate = new(1, 1);
 
@@ -25,8 +28,23 @@ internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<
             {
                 scope = newScope;
                 var privateKey = key.ExportPkcs8PrivateKey();
-                try { request = new(scope.Origin, scope.Vault, Guid.NewGuid(), Convert.ToBase64String(privateKey), null, recipientKey); }
-                finally { CryptographicOperations.ZeroMemory(privateKey); }
+                byte[]? recipientPrivate = null;
+                try
+                {
+                    if (hpke is not null)
+                    {
+                        if (recipientKey is not null) throw new InvalidDataException("Caller cannot substitute the recipient identity.");
+                        recipientPrivate = hpke.GeneratePrivateKey();
+                        recipientKey = Base64Url.EncodeToString(hpke.PublicKey(recipientPrivate));
+                    }
+                    request = new(scope.Origin, scope.Vault, Guid.NewGuid(), Convert.ToBase64String(privateKey), null,
+                        recipientKey, recipientPrivate is null ? null : Convert.ToBase64String(recipientPrivate));
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(privateKey);
+                    if (recipientPrivate is not null) CryptographicOperations.ZeroMemory(recipientPrivate);
+                }
                 ct.ThrowIfCancellationRequested();
                 await save(JsonSerializer.Serialize(request, PairingJson.Default.LocalPairingRequest));
             }
@@ -36,6 +54,14 @@ internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<
                 if (stored is null) return null;
                 request = JsonSerializer.Deserialize(stored, PairingJson.Default.LocalPairingRequest)
                     ?? throw new InvalidDataException("Invalid local pairing request.");
+                if (hpke is not null)
+                {
+                    if (recipientKey is not null || request.RecipientPrivateKey is null)
+                        throw new InvalidDataException("Protected recipient identity is unavailable.");
+                    var recipientPrivate = Convert.FromBase64String(request.RecipientPrivateKey);
+                    try { recipientKey = Base64Url.EncodeToString(hpke.PublicKey(recipientPrivate)); }
+                    finally { CryptographicOperations.ZeroMemory(recipientPrivate); }
+                }
                 if (!string.Equals(request.RecipientKey, recipientKey, StringComparison.Ordinal))
                     throw new InvalidDataException("The saved request belongs to a different recipient key.");
                 scope = PairingOrigin.Parse(request.Origin, request.Vault);
@@ -43,7 +69,8 @@ internal sealed class DevicePairingWorkflow(DevicePairingClient transport, Func<
                 try
                 {
                     key.ImportPkcs8PrivateKey(privateKey, out int consumed);
-                    if (consumed != privateKey.Length || key.KeySize != 256)
+                    if (consumed != privateKey.Length || key.KeySize != 256 ||
+                        key.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
                         throw new InvalidDataException("Invalid local device key.");
                 }
                 finally { CryptographicOperations.ZeroMemory(privateKey); }

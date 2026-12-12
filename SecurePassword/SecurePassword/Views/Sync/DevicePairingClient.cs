@@ -42,7 +42,8 @@ internal sealed record PairingReviewRequest(int Version, string Origin, Guid Vau
 internal sealed record PairingDecisionRequest(int Version, string Origin, Guid Vault, Guid RequestId,
     string Fingerprint, string Decision, string Signature);
 internal sealed record LocalPairingRequest(string Origin, Guid Vault, Guid Id, string PrivateKey, PairingChallenge? Challenge,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecipientKey = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecipientKey = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecipientPrivateKey = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
@@ -160,13 +161,14 @@ internal sealed class DevicePairingClient(HttpClient client, string clientVersio
 
     private static PairingResponse CheckState(PairingChallenge challenge, PairingResponse response)
     {
-        if (response.Version != challenge.Version || response.RequestId != challenge.RequestId || response.Vault != challenge.Vault ||
+        if (challenge.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() ||
+            response.Version != challenge.Version || response.RequestId != challenge.RequestId || response.Vault != challenge.Vault ||
             response.ExpiresAt != challenge.ExpiresAt || response.State is not ("pending_approval" or "approval_recorded" or "unavailable"))
             throw new InvalidDataException("Pairing status does not match the request.");
         return response;
     }
 
-    private static string Sign(ECDsa key, string purpose, PairingChallenge value, string owner = "")
+    internal static string Sign(ECDsa key, string purpose, PairingChallenge value, string owner = "")
     {
         var keys = value.RecipientKey is null ? value.PublicKey : value.PublicKey + "\n" + value.RecipientKey;
         var fields = new[] { "SecurePassword device pairing", purpose, value.Version.ToString(CultureInfo.InvariantCulture),

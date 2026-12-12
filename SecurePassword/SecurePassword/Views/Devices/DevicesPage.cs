@@ -8,6 +8,7 @@ internal sealed class DevicesPage : ContentPage
     private readonly Button reload = new() { Text = "Обновить список" };
     private CancellationTokenSource? lifetime;
     private bool busy;
+    private long? generation;
 
     internal DevicesPage(IDeviceAccessSource? source = null)
     {
@@ -22,10 +23,22 @@ internal sealed class DevicesPage : ContentPage
         };
         reload.IsVisible = source is not null;
         reload.Clicked += async (_, _) => await LoadAsync();
+        var rotate=new Button{Text="Обновить ключ хранилища",IsVisible=source is IKeyRotationSource};
+        rotate.Clicked+=async(_,_)=>
+        {
+            if(source is not IKeyRotationSource rotation||lifetime is null||busy||generation is not {} reviewed)return;
+            var ct=lifetime.Token;
+            if(!await DisplayAlertAsync("Новая эпоха ключа","Операции синхронизации приостановятся до подтверждения нового ключа всеми оставшимися устройствами. Продолжить?","Обновить","Отмена"))return;
+            if(ct.IsCancellationRequested)return;SetBusy(true);
+            try {var result=await rotation.RotateAsync(reviewed,ct);if(!ct.IsCancellationRequested)status.Text=result==RetireStatus.Accepted?
+                "Ротация запущена. Подтвердите новый ключ на остальных устройствах и обновите список.":"Список изменился. Обновите устройства.";}
+            catch {if(!ct.IsCancellationRequested)status.Text="Ротация не завершена. Обновите список для безопасного продолжения.";}
+            finally {SetBusy(false);}
+        };
         Content = new ScrollView { Content = new VerticalStackLayout
         {
             Padding = 20, Spacing = 12,
-            Children = { heading, status, reload, rows, close }
+            Children = { heading, status, reload, rotate, rows, close }
         } };
     }
 
@@ -45,6 +58,7 @@ internal sealed class DevicesPage : ContentPage
         old?.Dispose();
         rows.Clear();
         status.Text = string.Empty;
+        if(source is IDisposable disposable)disposable.Dispose();
         base.OnDisappearing();
     }
 
@@ -75,6 +89,7 @@ internal sealed class DevicesPage : ContentPage
 
     private void Show(DeviceSnapshot snapshot)
     {
+        generation=snapshot.Generation;
         rows.Clear();
         status.Text = snapshot.Devices.Count == 0 ? "Нет привязанных устройств." :
             "Утраченное устройство можно отключить. Для возврата потребуется новое сопряжение.";

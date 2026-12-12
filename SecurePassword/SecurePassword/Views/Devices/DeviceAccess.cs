@@ -39,3 +39,7 @@ internal interface IDeviceAccessSource
     Task<DeviceSnapshot> ReadAsync(CancellationToken ct);
     Task<RetireStatus> RetireAsync(RetirePlan plan, CancellationToken ct);
 }
+internal interface IKeyRotationSource
+{
+    Task<RetireStatus> RotateAsync(long reviewedGeneration,CancellationToken ct);
+}

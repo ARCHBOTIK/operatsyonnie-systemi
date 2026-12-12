@@ -3,7 +3,7 @@
   "info": {
     "title": "Secure Password Sync API: isolated Node fixture",
     "version": "1.0.0-fixture",
-    "description": "Loopback test only. Disabled by default. No public enrollment, admin, or verified production deployment."
+    "description": "Opt-in Node runtime. Enrollment operations require explicit trusted genesis; disabled otherwise. No production deployment accepted."
   },
   "servers": [
     {
@@ -273,6 +273,659 @@
           }
         }
       }
+    },
+    "/sync/v1/vaults/{vaultId}/devices": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/VaultId"
+        }
+      ],
+      "post": {
+        "operationId": "enrollDevice",
+        "summary": "Enroll a device with a purpose-bound credential approved by a trusted device.",
+        "security": [
+          {
+            "enrollmentBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Enrollment"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Identical authorized retry; returns the same non-secret receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentReceipt"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "201": {
+            "description": "Approved device enrollment recorded. Does not mint a reusable bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentReceipt"
+                }
+              }
+            }
+          }
+        },
+        "x-enrollment-required": true
+      }
+    },
+    "/sync/v1/pairing/offer": {
+      "post": {
+        "operationId": "offerEpochKey",
+        "x-enrollment-required": true,
+        "summary": "Opt-in trusted-genesis enrollment operational stage.",
+        "security": [
+          {
+            "deviceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EpochOffer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact authorized result; no server-generated reusable secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpochOfferReceipt"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/pairing/packet": {
+      "post": {
+        "operationId": "readEpochPacket",
+        "x-enrollment-required": true,
+        "summary": "Opt-in trusted-genesis enrollment operational stage.",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiverPacketProof"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact authorized result; no server-generated reusable secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpochPacket"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/pairing/receipt": {
+      "post": {
+        "operationId": "verifyEpochReceipt",
+        "x-enrollment-required": true,
+        "summary": "Opt-in trusted-genesis enrollment operational stage.",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollmentReceiptProofV2"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact authorized result; no server-generated reusable secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OneUseEnrollmentReceipt"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/credentials/challenge": {
+      "post": {
+        "operationId": "challengeDeviceCredential",
+        "x-enrollment-required": true,
+        "summary": "Opt-in trusted-genesis enrollment operational stage.",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialChallengeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact authorized result; no server-generated reusable secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialChallenge"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/credentials/register": {
+      "post": {
+        "operationId": "registerDeviceCredential",
+        "x-enrollment-required": true,
+        "summary": "Opt-in trusted-genesis enrollment operational stage.",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialRegistration"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact authorized result; no server-generated reusable secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceCredentialReceipt"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/rotation/current": {
+      "post": {
+        "operationId": "rotationCurrent",
+        "x-rotation-required": true,
+        "description": "Uniform-vault owner rotation in the enrollment authority. The ACL write lock spans the external successor CAS; external retirement commits before local fence/revoke. Exact recipients and receipt v2 gate activation. Control credentials while fenced never authorize data routes. Request body bounded to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress peer.",
+        "security": [
+          {
+            "deviceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotationDevice"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact current rotation result; retries never reset keys or counters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RotationCurrent"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Device/owner proof, ACL or epoch unavailable."
+          },
+          "409": {
+            "description": "Stale recipient version, competing plan or incomplete receipts."
+          },
+          "503": {
+            "description": "Independent authority unavailable; fence remains closed."
+          },
+          "429": {
+            "description": "Ingress rate budget exhausted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/rotation/inspect": {
+      "post": {
+        "operationId": "rotationInspect",
+        "x-rotation-required": true,
+        "description": "Uniform-vault owner rotation in the enrollment authority. The ACL write lock spans the external successor CAS; external retirement commits before local fence/revoke. Exact recipients and receipt v2 gate activation. Control credentials while fenced never authorize data routes. Request body bounded to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress peer.",
+        "security": [
+          {
+            "deviceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotationVault"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact current rotation result; retries never reset keys or counters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationSnapshot"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Device/owner proof, ACL or epoch unavailable."
+          },
+          "409": {
+            "description": "Stale recipient version, competing plan or incomplete receipts."
+          },
+          "503": {
+            "description": "Independent authority unavailable; fence remains closed."
+          },
+          "429": {
+            "description": "Ingress rate budget exhausted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/rotation/begin": {
+      "post": {
+        "operationId": "rotationBegin",
+        "x-rotation-required": true,
+        "description": "Uniform-vault owner rotation in the enrollment authority. The ACL write lock spans the external successor CAS; external retirement commits before local fence/revoke. Exact recipients and receipt v2 gate activation. Control credentials while fenced never authorize data routes. Request body bounded to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress peer.",
+        "security": [
+          {
+            "deviceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotationBegin"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact current rotation result; retries never reset keys or counters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationPlan"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Device/owner proof, ACL or epoch unavailable."
+          },
+          "409": {
+            "description": "Stale recipient version, competing plan or incomplete receipts."
+          },
+          "503": {
+            "description": "Independent authority unavailable; fence remains closed."
+          },
+          "429": {
+            "description": "Ingress rate budget exhausted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/rotation/publish": {
+      "post": {
+        "operationId": "rotationPublish",
+        "x-rotation-required": true,
+        "description": "Uniform-vault owner rotation in the enrollment authority. The ACL write lock spans the external successor CAS; external retirement commits before local fence/revoke. Exact recipients and receipt v2 gate activation. Control credentials while fenced never authorize data routes. Request body bounded to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress peer.",
+        "security": [
+          {
+            "deviceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotationPublish"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact current rotation result; retries never reset keys or counters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationPublished"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Device/owner proof, ACL or epoch unavailable."
+          },
+          "409": {
+            "description": "Stale recipient version, competing plan or incomplete receipts."
+          },
+          "503": {
+            "description": "Independent authority unavailable; fence remains closed."
+          },
+          "429": {
+            "description": "Ingress rate budget exhausted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/rotation/packet": {
+      "post": {
+        "operationId": "rotationPacket",
+        "x-rotation-required": true,
+        "description": "Uniform-vault owner rotation in the enrollment authority. The ACL write lock spans the external successor CAS; external retirement commits before local fence/revoke. Exact recipients and receipt v2 gate activation. Control credentials while fenced never authorize data routes. Request body bounded to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress peer.",
+        "security": [
+          {
+            "deviceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotationPacketRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact current rotation result; retries never reset keys or counters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationPacket"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Device/owner proof, ACL or epoch unavailable."
+          },
+          "409": {
+            "description": "Stale recipient version, competing plan or incomplete receipts."
+          },
+          "503": {
+            "description": "Independent authority unavailable; fence remains closed."
+          },
+          "429": {
+            "description": "Ingress rate budget exhausted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/rotation/receipt": {
+      "post": {
+        "operationId": "rotationReceipt",
+        "x-rotation-required": true,
+        "description": "Uniform-vault owner rotation in the enrollment authority. The ACL write lock spans the external successor CAS; external retirement commits before local fence/revoke. Exact recipients and receipt v2 gate activation. Control credentials while fenced never authorize data routes. Request body bounded to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress peer.",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollmentReceiptProofV2"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact current rotation result; retries never reset keys or counters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationReceiptResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Device/owner proof, ACL or epoch unavailable."
+          },
+          "409": {
+            "description": "Stale recipient version, competing plan or incomplete receipts."
+          },
+          "503": {
+            "description": "Independent authority unavailable; fence remains closed."
+          },
+          "429": {
+            "description": "Ingress rate budget exhausted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/sync/v1/rotation/activate": {
+      "post": {
+        "operationId": "rotationActivate",
+        "x-rotation-required": true,
+        "description": "Uniform-vault owner rotation in the enrollment authority. The ACL write lock spans the external successor CAS; external retirement commits before local fence/revoke. Exact recipients and receipt v2 gate activation. Control credentials while fenced never authorize data routes. Request body bounded to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress peer.",
+        "security": [
+          {
+            "deviceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClientVersion"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotationOperation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact current rotation result; retries never reset keys or counters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotationPlan"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Device/owner proof, ACL or epoch unavailable."
+          },
+          "409": {
+            "description": "Stale recipient version, competing plan or incomplete receipts."
+          },
+          "503": {
+            "description": "Independent authority unavailable; fence remains closed."
+          },
+          "429": {
+            "description": "Ingress rate budget exhausted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -281,6 +934,11 @@
         "type": "http",
         "scheme": "bearer",
         "description": "Short-lived credential, authorized for the exact device, vault and operation. Issuance/proof-of-possession is designed separately."
+      },
+      "enrollmentBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Short-lived one-use authorization for one specific device enrollment; never a master password."
       }
     },
     "parameters": {
@@ -561,6 +1219,972 @@
           },
           "requestId": {
             "$ref": "#/components/schemas/Id"
+          }
+        }
+      },
+      "EpochOffer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "requestId",
+          "epoch",
+          "subject",
+          "role",
+          "packet",
+          "commitment"
+        ],
+        "properties": {
+          "vault": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "subject": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "editor"
+            ]
+          },
+          "packet": {
+            "type": "string",
+            "minLength": 150,
+            "maxLength": 150,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "commitment": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      },
+      "ReceiverPacketProof": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "origin",
+          "vault",
+          "requestId",
+          "signature"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 2
+          },
+          "origin": {
+            "type": "string"
+          },
+          "vault": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "signature": {
+            "type": "string",
+            "minLength": 86,
+            "maxLength": 86,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      },
+      "EnrollmentReceiptProofV2": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "vault",
+          "requestId",
+          "epoch",
+          "secret",
+          "enrollmentToken",
+          "signature"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string"
+          },
+          "vault": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "secret": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "enrollmentToken": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "signature": {
+            "type": "string",
+            "minLength": 86,
+            "maxLength": 86,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      },
+      "CredentialChallengeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "vault",
+          "device",
+          "epoch",
+          "requestId",
+          "tokenHash"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "vault": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "tokenHash": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      },
+      "CredentialChallenge": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "vault",
+          "device",
+          "epoch",
+          "requestId",
+          "tokenHash",
+          "challengeId",
+          "challenge",
+          "expiresAt"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "vault": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "tokenHash": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "challengeId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "challenge": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "CredentialRegistration": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "vault",
+          "device",
+          "epoch",
+          "requestId",
+          "tokenHash",
+          "challengeId",
+          "challenge",
+          "expiresAt",
+          "token",
+          "signature"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "vault": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "requestId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "tokenHash": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "challengeId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "challenge": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "token": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "signature": {
+            "type": "string",
+            "minLength": 86,
+            "maxLength": 86,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      },
+      "EpochOfferReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "device",
+          "epoch"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          }
+        }
+      },
+      "EpochPacket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requestId",
+          "device",
+          "epoch",
+          "packet"
+        ],
+        "properties": {
+          "requestId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "packet": {
+            "type": "string",
+            "minLength": 150,
+            "maxLength": 150,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      },
+      "OneUseEnrollmentReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requestId",
+          "deviceId",
+          "expiresAt"
+        ],
+        "properties": {
+          "requestId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "deviceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "DeviceCredentialReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "device",
+          "vault",
+          "epoch",
+          "rights",
+          "expiresAt"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "vault": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "rights": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "read",
+                "write",
+                "ack"
+              ]
+            }
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Enrollment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "deviceId",
+          "deviceBinding",
+          "schemaVersion"
+        ],
+        "properties": {
+          "deviceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "deviceBinding": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          }
+        }
+      },
+      "EnrollmentReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "deviceId",
+          "enrollmentId"
+        ],
+        "properties": {
+          "deviceId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "enrollmentId": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      },
+      "EpochBinding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "epoch",
+          "keyId",
+          "budget"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "keyId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        }
+      },
+      "EpochRecipient": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "device",
+          "publicKey",
+          "recipientKey",
+          "role"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "publicKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 122,
+            "maxLength": 122
+          },
+          "recipientKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 43,
+            "maxLength": 43
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "editor",
+              "viewer"
+            ]
+          }
+        }
+      },
+      "RotationVault": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "RotationDevice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "device"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "device": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "RotationOperation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "operation"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "RotationBegin": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "operation",
+          "version",
+          "revoke",
+          "keyId",
+          "budget"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "revoke": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keyId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        }
+      },
+      "RotationEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "device",
+          "requestId",
+          "challenge",
+          "expiresAt",
+          "packet",
+          "commitment"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "challenge": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 43,
+            "maxLength": 43
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "packet": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 150,
+            "maxLength": 150
+          },
+          "commitment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 43,
+            "maxLength": 43
+          }
+        }
+      },
+      "RotationPublish": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "operation",
+          "packets"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "packets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/RotationEnvelope"
+            }
+          }
+        }
+      },
+      "RotationPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "operation",
+          "version",
+          "previous",
+          "next",
+          "recipients",
+          "phase",
+          "confirmed"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "previous": {
+            "$ref": "#/components/schemas/EpochBinding"
+          },
+          "next": {
+            "$ref": "#/components/schemas/EpochBinding"
+          },
+          "recipients": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/EpochRecipient"
+            }
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "fenced",
+              "prepared",
+              "published",
+              "active"
+            ]
+          },
+          "confirmed": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "RotationCurrent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operation",
+          "phase",
+          "next"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "fenced",
+              "prepared",
+              "published",
+              "active"
+            ]
+          },
+          "next": {
+            "$ref": "#/components/schemas/EpochBinding"
+          }
+        }
+      },
+      "RotationSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "epoch",
+          "version",
+          "rotating",
+          "recipients",
+          "plan"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "rotating": {
+            "type": "boolean"
+          },
+          "recipients": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/EpochRecipient"
+            }
+          },
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RotationPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "RotationPacketRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "device",
+          "operation"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "device": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "RotationScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "vault",
+          "requestId",
+          "challenge",
+          "expiresAt",
+          "ownerDevice",
+          "epoch",
+          "fingerprint"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string",
+            "format": "uri"
+          },
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "challenge": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 43,
+            "maxLength": 43
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "ownerDevice": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "RotationPacket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "device",
+          "keyId",
+          "budget",
+          "packet",
+          "scope"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "keyId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "packet": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "minLength": 150,
+            "maxLength": 150
+          },
+          "scope": {
+            "$ref": "#/components/schemas/RotationScope"
+          }
+        }
+      },
+      "RotationReceiptResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "device",
+          "epoch",
+          "operation"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "operation": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "RotationPublished": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vault",
+          "operation",
+          "epoch"
+        ],
+        "properties": {
+          "vault": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
           }
         }
       }

@@ -43,7 +43,7 @@ function respond(res,status,value,headers={}) {
 
 // Existing HTTP listener may explicitly mount handle(); importing never opens a port.
 // The verifier supplies trusted identity/rights, not request headers or client assertions.
-export function createSyncHandler({enabled=false, verifyDevice, pair, database=':memory:',
+export function createSyncHandler({enabled=false, verifyDevice, pair, enrollment, database=':memory:',
   now=Date.now, rateLimit=600, preAuthLimit=1200, cursorTtl, reportStatus=()=>{},
   minimumFreeBytes=64*1024*1024, getFreeBytes, maxEvents}={}) {
   if (!enabled) return { handle: async () => false, close: () => {} };
@@ -102,6 +102,37 @@ export function createSyncHandler({enabled=false, verifyDevice, pair, database='
         budget('public');
         respond(res,200,{protocolVersion:1,schemaVersion:1,minimumClientVersion:'1.2.0',
           maxBatchBytes:MAX_BODY,maxEnvelopeBytes:MAX_ENVELOPE,maxPageSize:100}); return true;
+      }
+      const rotation=/^\/sync\/v1\/rotation\/(current|inspect|begin|publish|packet|receipt|activate)$/.exec(url.pathname);
+      if(enrollment?.rotation&&rotation&&req.method==='POST'&&!url.search) {
+        requireClientVersion(req);budget('rotation:'+(req.socket.remoteAddress??'unknown'),60);
+        const [,data]=await readJson(req,rotation[1]==='publish'?128*1024:4096);
+        const header=req.headers.authorization;
+        const token=typeof header==='string'&&header.startsWith('Bearer ')?header.slice(7):null;
+        respond(res,200,await enrollment.rotation[rotation[1]](data,token));return true;
+      }
+      const operational=/^\/sync\/v1\/(pairing\/(offer|packet|receipt)|credentials\/(challenge|register))$/.exec(url.pathname);
+      const devices=/^\/sync\/v1\/vaults\/([^/]+)\/devices$/.exec(url.pathname);
+      if(enrollment && req.method==='POST' && !url.search && (operational||devices)) {
+        requireClientVersion(req);
+        budget('enrollment:'+(req.socket.remoteAddress??'unknown'),60);
+        const [,data]=await readJson(req,4096);
+        const header=req.headers.authorization;
+        const token=typeof header==='string'&&header.startsWith('Bearer ')?header.slice(7):null;
+        let value;
+        if(devices) {
+          const result=enrollment.enroll(devices[1],req.headers['idempotency-key'],token,data);
+          await enrollment.confirmExternalEnrollment(devices[1],result.body.deviceId);
+          respond(res,result.status,result.body);return true;
+        }
+        else switch(operational[2]??operational[3]) {
+          case 'offer':value=enrollment.offer(data,token);break;
+          case 'packet':value=enrollment.packet(data,pair);break;
+          case 'receipt':value=enrollment.receipt(data);break;
+          case 'challenge':value=enrollment.challenge(data);break;
+          case 'register':value=enrollment.register(data);break;
+        }
+        respond(res,200,value);return true;
       }
       const [,action] = pairingRoute.exec(url.pathname) ?? [];
       if (pair && action && req.method==='POST' && !url.search) {

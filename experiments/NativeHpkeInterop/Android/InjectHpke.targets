@@ -7,7 +7,6 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(RunHpkeInteropProbe)' == 'true'">
     <Compile Include="$(MSBuildThisFileDirectory)HpkeInstrumentation.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)../OpenSslHpke.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../InteropCheck.cs" />
     <AndroidNativeLibrary Include="$(HpkeProbeLibrary)" Abi="$(HpkeProbeAbi)" Condition="'$(HpkeProbeAbi)' != ''" />
   </ItemGroup>

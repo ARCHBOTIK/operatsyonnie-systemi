@@ -1,0 +1,3 @@
+**/LICENSE-OpenSSL.txt -text
+**/*.dll binary
+**/*.so binary

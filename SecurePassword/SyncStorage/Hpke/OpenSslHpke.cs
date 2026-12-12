@@ -1,11 +1,11 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
-namespace SecurePassword.NativeHpkeInterop;
+namespace SecurePassword.SyncStorage;
 
-// Diagnostic binding for RFC 9180 Auth, X25519/HKDF-SHA256/AES-256-GCM.
+// Shared single-shot RFC 9180 Auth, X25519/HKDF-SHA256/AES-256-GCM binding.
 // The caller owns the library handle for the entire use of this binding.
-internal sealed unsafe class OpenSslHpke(nint library)
+internal sealed unsafe class OpenSslHpke(nint library, nint libraryContext = 0) : IAuthenticatedHpke
 {
     private const int AuthMode = 2;
     private const int Sender = 0;
@@ -50,7 +50,9 @@ internal sealed unsafe class OpenSslHpke(nint library)
 
     private static nint Export(nint library, string symbol) => NativeLibrary.GetExport(library, symbol);
 
-    internal byte[] PublicKey(ReadOnlySpan<byte> privateKey)
+    public byte[] GeneratePrivateKey() => RandomNumberGenerator.GetBytes(KeyBytes);
+
+    public byte[] PublicKey(ReadOnlySpan<byte> privateKey)
     {
         if (privateKey.Length != KeyBytes) throw new ArgumentException("Expected 32 X25519 private-key bytes.");
         var key = ImportPrivate(privateKey);
@@ -65,12 +67,12 @@ internal sealed unsafe class OpenSslHpke(nint library)
         finally { freeKey(key); }
     }
 
-    internal byte[] Seal(ReadOnlySpan<byte> ownerKey, ReadOnlySpan<byte> receiverKey, ReadOnlySpan<byte> info,
+    public byte[] Seal(ReadOnlySpan<byte> ownerKey, ReadOnlySpan<byte> receiverKey, ReadOnlySpan<byte> info,
         ReadOnlySpan<byte> associated, ReadOnlySpan<byte> clear)
     {
         Validate(ownerKey, receiverKey, info, associated, clear.Length);
         var packet = new byte[KeyBytes + clear.Length + TagBytes];
-        var context = newContext(AuthMode, Algorithm, Sender, 0, null);
+        var context = newContext(AuthMode, Algorithm, Sender, libraryContext, null);
         nint owner = 0;
         Require(context != 0);
         try
@@ -94,13 +96,13 @@ internal sealed unsafe class OpenSslHpke(nint library)
         }
     }
 
-    internal byte[] Open(ReadOnlySpan<byte> ownerKey, ReadOnlySpan<byte> receiverKey, ReadOnlySpan<byte> info,
+    public byte[] Open(ReadOnlySpan<byte> ownerKey, ReadOnlySpan<byte> receiverKey, ReadOnlySpan<byte> info,
         ReadOnlySpan<byte> associated, ReadOnlySpan<byte> packet)
     {
         int length = packet.Length - KeyBytes - TagBytes;
         Validate(ownerKey, receiverKey, info, associated, length);
         var plaintext = new byte[length];
-        var context = newContext(AuthMode, Algorithm, Receiver, 0, null);
+        var context = newContext(AuthMode, Algorithm, Receiver, libraryContext, null);
         nint receiver = 0;
         Require(context != 0);
         try
@@ -133,7 +135,7 @@ internal sealed unsafe class OpenSslHpke(nint library)
     {
         fixed (byte* algorithm = "X25519\0"u8, raw = key)
         {
-            var value = newKey(0, algorithm, null, raw, KeyBytes);
+            var value = newKey(libraryContext, algorithm, null, raw, KeyBytes);
             Require(value != 0);
             return value;
         }
@@ -144,7 +146,7 @@ internal sealed unsafe class OpenSslHpke(nint library)
     {
         if (owner.Length != KeyBytes || receiver.Length != KeyBytes || clearLength is < 1 or > MaximumClearBytes ||
             info.Length is < 1 or > MaximumContextBytes || associated.Length is < 1 or > MaximumContextBytes)
-            throw new ArgumentException("Invalid HPKE test input.");
+            throw new ArgumentException("Invalid HPKE input.");
     }
 
     private static void Require(bool ok)

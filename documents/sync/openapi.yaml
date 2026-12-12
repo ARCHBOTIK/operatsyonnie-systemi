@@ -4,9 +4,9 @@ info:
   version: 1.0.0-draft
   description: Draft wire contract. No production service or private hostname is implied.
 servers:
-  - url: https://sync.example.invalid
+- url: https://sync.example.invalid
 security:
-  - deviceBearer: []
+- deviceBearer: []
 paths:
   /sync/v1/capabilities:
     get:
@@ -18,250 +18,1399 @@ paths:
           description: Public service capabilities; no user or vault metadata.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Capabilities'}
-        '429': {$ref: '#/components/responses/RateLimited'}
-        default: {$ref: '#/components/responses/Problem'}
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /sync/v1/vaults/{vaultId}/devices:
-    parameters: [{$ref: '#/components/parameters/VaultId'}]
+    parameters:
+    - $ref: '#/components/parameters/VaultId'
     post:
       operationId: enrollDevice
-      summary: Enroll a device with a purpose-bound credential approved by a trusted device.
+      summary: Enroll a device with a purpose-bound credential approved by a trusted
+        device.
       security:
-        - enrollmentBearer: []
+      - enrollmentBearer: []
       parameters:
-        - {$ref: '#/components/parameters/ClientVersion'}
-        - {$ref: '#/components/parameters/IdempotencyKey'}
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Enrollment'}
+            schema:
+              $ref: '#/components/schemas/Enrollment'
       responses:
         '200':
           description: Identical authorized retry; returns the same non-secret receipt.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/EnrollmentReceipt'}
+              schema:
+                $ref: '#/components/schemas/EnrollmentReceipt'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
         '201':
-          description: Approved device enrollment recorded. Does not mint a reusable bearer token.
+          description: Approved device enrollment recorded. Does not mint a reusable
+            bearer token.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/EnrollmentReceipt'}
-        '429': {$ref: '#/components/responses/RateLimited'}
-        default: {$ref: '#/components/responses/Problem'}
+              schema:
+                $ref: '#/components/schemas/EnrollmentReceipt'
+      x-enrollment-required: true
   /sync/v1/vaults/{vaultId}/changes:
     parameters:
-      - {$ref: '#/components/parameters/VaultId'}
-      - {$ref: '#/components/parameters/ClientVersion'}
+    - $ref: '#/components/parameters/VaultId'
+    - $ref: '#/components/parameters/ClientVersion'
     get:
       operationId: pullChanges
       summary: Read one bounded page in stable server order.
       parameters:
-        - in: query
-          name: cursor
-          schema: {$ref: '#/components/schemas/Cursor'}
-          description: Omit to open a first window. A cursor is scoped to the vault, device and bounded read window.
-        - in: query
-          name: limit
-          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
-        - in: header
-          name: If-None-Match
-          schema: {type: string, maxLength: 128}
-          description: Optional validator of this exact authorized page; never an access credential.
+      - in: query
+        name: cursor
+        schema:
+          $ref: '#/components/schemas/Cursor'
+        description: Omit to open a first window. A cursor is scoped to the vault,
+          device and bounded read window.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - in: header
+        name: If-None-Match
+        schema:
+          type: string
+          maxLength: 128
+        description: Optional validator of this exact authorized page; never an access
+          credential.
       responses:
         '200':
-          description: Authorized page; a cursor is acknowledged only after durable local application.
+          description: Authorized page; a cursor is acknowledged only after durable
+            local application.
           headers:
             ETag:
-              schema: {type: string, maxLength: 128}
+              schema:
+                type: string
+                maxLength: 128
             Cache-Control:
-              schema: {type: string, const: 'private, no-store'}
+              schema:
+                type: string
+                const: private, no-store
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Page'}
+              schema:
+                $ref: '#/components/schemas/Page'
         '304':
-          description: Exact authorized page unchanged; reuse the matching local page without advancing a cursor.
+          description: Exact authorized page unchanged; reuse the matching local page
+            without advancing a cursor.
           headers:
             Cache-Control:
-              schema: {type: string, const: 'private, no-store'}
-        '429': {$ref: '#/components/responses/RateLimited'}
-        default: {$ref: '#/components/responses/Problem'}
+              schema:
+                type: string
+                const: private, no-store
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: pushChanges
       summary: Commit a bounded atomic batch of encrypted changes.
       parameters:
-        - {$ref: '#/components/parameters/IdempotencyKey'}
+      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Batch'}
+            schema:
+              $ref: '#/components/schemas/Batch'
       responses:
         '200':
-          description: Batch persisted or identical authorized retry; same receipt, no duplicate event.
+          description: Batch persisted or identical authorized retry; same receipt,
+            no duplicate event.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/BatchReceipt'}
-        '429': {$ref: '#/components/responses/RateLimited'}
-        default: {$ref: '#/components/responses/Problem'}
+              schema:
+                $ref: '#/components/schemas/BatchReceipt'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
   /sync/v1/vaults/{vaultId}/acknowledgements:
     parameters:
-      - {$ref: '#/components/parameters/VaultId'}
-      - {$ref: '#/components/parameters/ClientVersion'}
+    - $ref: '#/components/parameters/VaultId'
+    - $ref: '#/components/parameters/ClientVersion'
     post:
       operationId: acknowledgeCursor
-      summary: Record durable local application; verified duplicate or older cursor is a no-op.
+      summary: Record durable local application; verified duplicate or older cursor
+        is a no-op.
       parameters:
-        - {$ref: '#/components/parameters/IdempotencyKey'}
+      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/Ack'}
+            schema:
+              $ref: '#/components/schemas/Ack'
       responses:
         '204':
           description: Device acknowledgement persisted or idempotent no-op; no body.
-        '429': {$ref: '#/components/responses/RateLimited'}
-        default: {$ref: '#/components/responses/Problem'}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/pairing/offer:
+    post:
+      operationId: offerEpochKey
+      x-enrollment-required: true
+      summary: Opt-in trusted-genesis enrollment operational stage.
+      security:
+      - deviceBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EpochOffer'
+      responses:
+        '200':
+          description: Exact authorized result; no server-generated reusable secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EpochOfferReceipt'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/pairing/packet:
+    post:
+      operationId: readEpochPacket
+      x-enrollment-required: true
+      summary: Opt-in trusted-genesis enrollment operational stage.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiverPacketProof'
+      responses:
+        '200':
+          description: Exact authorized result; no server-generated reusable secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EpochPacket'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/pairing/receipt:
+    post:
+      operationId: verifyEpochReceipt
+      x-enrollment-required: true
+      summary: Opt-in trusted-genesis enrollment operational stage.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollmentReceiptProofV2'
+      responses:
+        '200':
+          description: Exact authorized result; no server-generated reusable secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneUseEnrollmentReceipt'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/credentials/challenge:
+    post:
+      operationId: challengeDeviceCredential
+      x-enrollment-required: true
+      summary: Opt-in trusted-genesis enrollment operational stage.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialChallengeRequest'
+      responses:
+        '200':
+          description: Exact authorized result; no server-generated reusable secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialChallenge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/credentials/register:
+    post:
+      operationId: registerDeviceCredential
+      x-enrollment-required: true
+      summary: Opt-in trusted-genesis enrollment operational stage.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialRegistration'
+      responses:
+        '200':
+          description: Exact authorized result; no server-generated reusable secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceCredentialReceipt'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/rotation/current:
+    post:
+      operationId: rotationCurrent
+      x-rotation-required: true
+      description: Uniform-vault owner rotation in the enrollment authority. The ACL
+        write lock spans the external successor CAS; external retirement commits before
+        local fence/revoke. Exact recipients and receipt v2 gate activation. Control
+        credentials while fenced never authorize data routes. Request body bounded
+        to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress
+        peer.
+      security:
+      - deviceBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotationDevice'
+      responses:
+        '200':
+          description: Exact current rotation result; retries never reset keys or
+            counters.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/RotationCurrent'
+                - type: 'null'
+        '403':
+          description: Device/owner proof, ACL or epoch unavailable.
+        '409':
+          description: Stale recipient version, competing plan or incomplete receipts.
+        '503':
+          description: Independent authority unavailable; fence remains closed.
+        '429':
+          description: Ingress rate budget exhausted.
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/rotation/inspect:
+    post:
+      operationId: rotationInspect
+      x-rotation-required: true
+      description: Uniform-vault owner rotation in the enrollment authority. The ACL
+        write lock spans the external successor CAS; external retirement commits before
+        local fence/revoke. Exact recipients and receipt v2 gate activation. Control
+        credentials while fenced never authorize data routes. Request body bounded
+        to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress
+        peer.
+      security:
+      - deviceBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotationVault'
+      responses:
+        '200':
+          description: Exact current rotation result; retries never reset keys or
+            counters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotationSnapshot'
+        '403':
+          description: Device/owner proof, ACL or epoch unavailable.
+        '409':
+          description: Stale recipient version, competing plan or incomplete receipts.
+        '503':
+          description: Independent authority unavailable; fence remains closed.
+        '429':
+          description: Ingress rate budget exhausted.
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/rotation/begin:
+    post:
+      operationId: rotationBegin
+      x-rotation-required: true
+      description: Uniform-vault owner rotation in the enrollment authority. The ACL
+        write lock spans the external successor CAS; external retirement commits before
+        local fence/revoke. Exact recipients and receipt v2 gate activation. Control
+        credentials while fenced never authorize data routes. Request body bounded
+        to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress
+        peer.
+      security:
+      - deviceBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotationBegin'
+      responses:
+        '200':
+          description: Exact current rotation result; retries never reset keys or
+            counters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotationPlan'
+        '403':
+          description: Device/owner proof, ACL or epoch unavailable.
+        '409':
+          description: Stale recipient version, competing plan or incomplete receipts.
+        '503':
+          description: Independent authority unavailable; fence remains closed.
+        '429':
+          description: Ingress rate budget exhausted.
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/rotation/publish:
+    post:
+      operationId: rotationPublish
+      x-rotation-required: true
+      description: Uniform-vault owner rotation in the enrollment authority. The ACL
+        write lock spans the external successor CAS; external retirement commits before
+        local fence/revoke. Exact recipients and receipt v2 gate activation. Control
+        credentials while fenced never authorize data routes. Request body bounded
+        to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress
+        peer.
+      security:
+      - deviceBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotationPublish'
+      responses:
+        '200':
+          description: Exact current rotation result; retries never reset keys or
+            counters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotationPublished'
+        '403':
+          description: Device/owner proof, ACL or epoch unavailable.
+        '409':
+          description: Stale recipient version, competing plan or incomplete receipts.
+        '503':
+          description: Independent authority unavailable; fence remains closed.
+        '429':
+          description: Ingress rate budget exhausted.
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/rotation/packet:
+    post:
+      operationId: rotationPacket
+      x-rotation-required: true
+      description: Uniform-vault owner rotation in the enrollment authority. The ACL
+        write lock spans the external successor CAS; external retirement commits before
+        local fence/revoke. Exact recipients and receipt v2 gate activation. Control
+        credentials while fenced never authorize data routes. Request body bounded
+        to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress
+        peer.
+      security:
+      - deviceBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotationPacketRequest'
+      responses:
+        '200':
+          description: Exact current rotation result; retries never reset keys or
+            counters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotationPacket'
+        '403':
+          description: Device/owner proof, ACL or epoch unavailable.
+        '409':
+          description: Stale recipient version, competing plan or incomplete receipts.
+        '503':
+          description: Independent authority unavailable; fence remains closed.
+        '429':
+          description: Ingress rate budget exhausted.
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/rotation/receipt:
+    post:
+      operationId: rotationReceipt
+      x-rotation-required: true
+      description: Uniform-vault owner rotation in the enrollment authority. The ACL
+        write lock spans the external successor CAS; external retirement commits before
+        local fence/revoke. Exact recipients and receipt v2 gate activation. Control
+        credentials while fenced never authorize data routes. Request body bounded
+        to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress
+        peer.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollmentReceiptProofV2'
+      responses:
+        '200':
+          description: Exact current rotation result; retries never reset keys or
+            counters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotationReceiptResult'
+        '403':
+          description: Device/owner proof, ACL or epoch unavailable.
+        '409':
+          description: Stale recipient version, competing plan or incomplete receipts.
+        '503':
+          description: Independent authority unavailable; fence remains closed.
+        '429':
+          description: Ingress rate budget exhausted.
+        default:
+          $ref: '#/components/responses/Problem'
+  /sync/v1/rotation/activate:
+    post:
+      operationId: rotationActivate
+      x-rotation-required: true
+      description: Uniform-vault owner rotation in the enrollment authority. The ACL
+        write lock spans the external successor CAS; external retirement commits before
+        local fence/revoke. Exact recipients and receipt v2 gate activation. Control
+        credentials while fenced never authorize data routes. Request body bounded
+        to 128 KiB for publish, 4096 bytes otherwise; 60 requests per minute per ingress
+        peer.
+      security:
+      - deviceBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotationOperation'
+      responses:
+        '200':
+          description: Exact current rotation result; retries never reset keys or
+            counters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotationPlan'
+        '403':
+          description: Device/owner proof, ACL or epoch unavailable.
+        '409':
+          description: Stale recipient version, competing plan or incomplete receipts.
+        '503':
+          description: Independent authority unavailable; fence remains closed.
+        '429':
+          description: Ingress rate budget exhausted.
+        default:
+          $ref: '#/components/responses/Problem'
+
 components:
   securitySchemes:
     deviceBearer:
       type: http
       scheme: bearer
-      description: Short-lived credential, authorized for the exact device, vault and operation. Issuance/proof-of-possession is designed separately.
+      description: Short-lived credential, authorized for the exact device, vault
+        and operation. Issuance/proof-of-possession is designed separately.
     enrollmentBearer:
       type: http
       scheme: bearer
-      description: Short-lived one-use authorization for one specific device enrollment; never a master password.
+      description: Short-lived one-use authorization for one specific device enrollment;
+        never a master password.
   parameters:
     VaultId:
       in: path
       name: vaultId
       required: true
-      schema: {$ref: '#/components/schemas/Id'}
+      schema:
+        $ref: '#/components/schemas/Id'
     ClientVersion:
       in: header
       name: X-SecurePassword-Client-Version
       required: true
-      schema: {type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$', maxLength: 32}
+      schema:
+        type: string
+        pattern: ^[0-9]+\.[0-9]+\.[0-9]+$
+        maxLength: 32
     IdempotencyKey:
       in: header
       name: Idempotency-Key
       required: true
-      schema: {$ref: '#/components/schemas/Id'}
+      schema:
+        $ref: '#/components/schemas/Id'
   responses:
     Problem:
-      description: Sanitized error. Never include request data, credentials, or internal stack traces.
+      description: Sanitized error. Never include request data, credentials, or internal
+        stack traces.
       content:
         application/problem+json:
-          schema: {$ref: '#/components/schemas/Problem'}
+          schema:
+            $ref: '#/components/schemas/Problem'
     RateLimited:
       description: Request throttled; do not retry before Retry-After.
       headers:
         Retry-After:
           required: true
-          schema: {type: integer, minimum: 1}
+          schema:
+            type: integer
+            minimum: 1
       content:
         application/problem+json:
-          schema: {$ref: '#/components/schemas/Problem'}
+          schema:
+            $ref: '#/components/schemas/Problem'
   schemas:
+    EpochBinding:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - epoch
+      - keyId
+      - budget
+      properties:
+        vault: &id001
+          type: string
+          format: uuid
+        epoch: &id006
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        keyId: &id002
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        budget: &id003
+          type: integer
+          minimum: 1
+          maximum: 4294967295
+    EpochRecipient:
+      type: object
+      additionalProperties: false
+      required:
+      - device
+      - publicKey
+      - recipientKey
+      - role
+      properties:
+        device: *id001
+        publicKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+          minLength: 122
+          maxLength: 122
+        recipientKey:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+          minLength: 43
+          maxLength: 43
+        role:
+          type: string
+          enum:
+          - owner
+          - editor
+          - viewer
+    RotationVault:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      properties:
+        vault: *id001
+    RotationDevice:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - device
+      properties:
+        vault: *id001
+        device: *id001
+    RotationOperation:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - operation
+      properties:
+        vault: *id001
+        operation: *id001
+    RotationBegin:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - operation
+      - version
+      - revoke
+      - keyId
+      - budget
+      properties:
+        vault: *id001
+        operation: *id001
+        version: &id004
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        revoke:
+          oneOf:
+          - *id001
+          - type: 'null'
+        keyId: *id002
+        budget: *id003
+    RotationEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+      - device
+      - requestId
+      - challenge
+      - expiresAt
+      - packet
+      - commitment
+      properties:
+        device: *id001
+        requestId: *id001
+        challenge:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+          minLength: 43
+          maxLength: 43
+        expiresAt: *id004
+        packet:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+          minLength: 150
+          maxLength: 150
+        commitment:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+          minLength: 43
+          maxLength: 43
+    RotationPublish:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - operation
+      - packets
+      properties:
+        vault: *id001
+        operation: *id001
+        packets:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/RotationEnvelope'
+    RotationPlan:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - operation
+      - version
+      - previous
+      - next
+      - recipients
+      - phase
+      - confirmed
+      properties:
+        vault: *id001
+        operation: *id001
+        version: *id004
+        previous:
+          $ref: '#/components/schemas/EpochBinding'
+        next:
+          $ref: '#/components/schemas/EpochBinding'
+        recipients:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/EpochRecipient'
+        phase: &id005
+          type: string
+          enum:
+          - fenced
+          - prepared
+          - published
+          - active
+        confirmed:
+          type: array
+          minItems: 0
+          maxItems: 256
+          items: *id001
+    RotationCurrent:
+      type: object
+      additionalProperties: false
+      required:
+      - operation
+      - phase
+      - next
+      properties:
+        operation: *id001
+        phase: *id005
+        next:
+          $ref: '#/components/schemas/EpochBinding'
+    RotationSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - epoch
+      - version
+      - rotating
+      - recipients
+      - plan
+      properties:
+        vault: *id001
+        epoch: *id006
+        version: *id004
+        rotating:
+          type: boolean
+        recipients:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/EpochRecipient'
+        plan:
+          oneOf:
+          - $ref: '#/components/schemas/RotationPlan'
+          - type: 'null'
+    RotationPacketRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - device
+      - operation
+      properties:
+        vault: *id001
+        device: *id001
+        operation: *id001
+    RotationScope:
+      type: object
+      additionalProperties: false
+      required:
+      - origin
+      - vault
+      - requestId
+      - challenge
+      - expiresAt
+      - ownerDevice
+      - epoch
+      - fingerprint
+      properties:
+        origin:
+          type: string
+          format: uri
+        vault: *id001
+        requestId: *id001
+        challenge:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+          minLength: 43
+          maxLength: 43
+        expiresAt: *id004
+        ownerDevice: *id001
+        epoch: *id006
+        fingerprint: *id002
+    RotationPacket:
+      type: object
+      additionalProperties: false
+      required:
+      - device
+      - keyId
+      - budget
+      - packet
+      - scope
+      properties:
+        device: *id001
+        keyId: *id002
+        budget: *id003
+        packet:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+          minLength: 150
+          maxLength: 150
+        scope:
+          $ref: '#/components/schemas/RotationScope'
+    RotationReceiptResult:
+      type: object
+      additionalProperties: false
+      required:
+      - device
+      - epoch
+      - operation
+      properties:
+        device: *id001
+        epoch: *id006
+        operation: *id001
+    RotationPublished:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - operation
+      - epoch
+      properties:
+        vault: *id001
+        operation: *id001
+        epoch: *id006
     Id:
       type: string
-      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
     Cursor:
       type: string
-      pattern: '^[A-Za-z0-9_-]{1,512}$'
+      pattern: ^[A-Za-z0-9_-]{1,512}$
     Capabilities:
       type: object
       additionalProperties: false
-      required: [protocolVersion, schemaVersion, minimumClientVersion, maxBatchBytes, maxEnvelopeBytes, maxPageSize]
+      required:
+      - protocolVersion
+      - schemaVersion
+      - minimumClientVersion
+      - maxBatchBytes
+      - maxEnvelopeBytes
+      - maxPageSize
       properties:
-        protocolVersion: {type: integer, const: 1}
-        schemaVersion: {type: integer, const: 1}
-        minimumClientVersion: {type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$', maxLength: 32}
-        maxBatchBytes: {type: integer, minimum: 1, maximum: 4194304}
-        maxEnvelopeBytes: {type: integer, minimum: 1, maximum: 262144}
-        maxPageSize: {type: integer, minimum: 1, maximum: 100}
+        protocolVersion:
+          type: integer
+          const: 1
+        schemaVersion:
+          type: integer
+          const: 1
+        minimumClientVersion:
+          type: string
+          pattern: ^[0-9]+\.[0-9]+\.[0-9]+$
+          maxLength: 32
+        maxBatchBytes:
+          type: integer
+          minimum: 1
+          maximum: 4194304
+        maxEnvelopeBytes:
+          type: integer
+          minimum: 1
+          maximum: 262144
+        maxPageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
     Enrollment:
       type: object
       additionalProperties: false
-      required: [deviceId, deviceBinding, schemaVersion]
+      required:
+      - deviceId
+      - deviceBinding
+      - schemaVersion
       properties:
-        deviceId: {$ref: '#/components/schemas/Id'}
-        deviceBinding: {type: string, minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$'}
-        schemaVersion: {type: integer, const: 1}
+        deviceId:
+          $ref: '#/components/schemas/Id'
+        deviceBinding:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          pattern: ^[A-Za-z0-9_-]+$
+        schemaVersion:
+          type: integer
+          const: 1
     EnrollmentReceipt:
       type: object
       additionalProperties: false
-      required: [deviceId, enrollmentId]
+      required:
+      - deviceId
+      - enrollmentId
       properties:
-        deviceId: {$ref: '#/components/schemas/Id'}
-        enrollmentId: {$ref: '#/components/schemas/Id'}
+        deviceId:
+          $ref: '#/components/schemas/Id'
+        enrollmentId:
+          $ref: '#/components/schemas/Id'
     Mutation:
       type: object
       additionalProperties: false
-      required: [operationId, recordId, revisionId, parentRevisions, keyEpoch, envelope]
+      required:
+      - operationId
+      - recordId
+      - revisionId
+      - parentRevisions
+      - keyEpoch
+      - envelope
       properties:
-        operationId: {$ref: '#/components/schemas/Id'}
-        recordId: {$ref: '#/components/schemas/Id'}
-        revisionId: {$ref: '#/components/schemas/Id'}
+        operationId:
+          $ref: '#/components/schemas/Id'
+        recordId:
+          $ref: '#/components/schemas/Id'
+        revisionId:
+          $ref: '#/components/schemas/Id'
         parentRevisions:
           type: array
           maxItems: 8
           uniqueItems: true
-          items: {$ref: '#/components/schemas/Id'}
-        keyEpoch: {type: integer, minimum: 1, maximum: 2147483647}
-        envelope: {type: string, minLength: 1, maxLength: 349526, pattern: '^[A-Za-z0-9_-]+$'}
-      description: Envelope is unpadded base64url and includes only encrypted content. Server-visible revisions support opaque conflict tracking. Record type, content and deletion markers belong inside the protected payload.
+          items:
+            $ref: '#/components/schemas/Id'
+        keyEpoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        envelope:
+          type: string
+          minLength: 1
+          maxLength: 349526
+          pattern: ^[A-Za-z0-9_-]+$
+      description: Envelope is unpadded base64url and includes only encrypted content.
+        Server-visible revisions support opaque conflict tracking. Record type, content
+        and deletion markers belong inside the protected payload.
     Batch:
       type: object
       additionalProperties: false
-      required: [schemaVersion, changes]
+      required:
+      - schemaVersion
+      - changes
       properties:
-        schemaVersion: {type: integer, const: 1}
+        schemaVersion:
+          type: integer
+          const: 1
         changes:
           type: array
           minItems: 1
           maxItems: 100
-          items: {$ref: '#/components/schemas/Mutation'}
+          items:
+            $ref: '#/components/schemas/Mutation'
     BatchReceipt:
       type: object
       additionalProperties: false
-      required: [batchId, acceptedOperationIds]
+      required:
+      - batchId
+      - acceptedOperationIds
       properties:
-        batchId: {$ref: '#/components/schemas/Id'}
+        batchId:
+          $ref: '#/components/schemas/Id'
         acceptedOperationIds:
           type: array
           minItems: 1
           maxItems: 100
           uniqueItems: true
-          items: {$ref: '#/components/schemas/Id'}
+          items:
+            $ref: '#/components/schemas/Id'
     Page:
       type: object
       additionalProperties: false
-      required: [schemaVersion, changes, cursor, hasMore]
+      required:
+      - schemaVersion
+      - changes
+      - cursor
+      - hasMore
       properties:
-        schemaVersion: {type: integer, const: 1}
+        schemaVersion:
+          type: integer
+          const: 1
         changes:
           type: array
           maxItems: 100
-          items: {$ref: '#/components/schemas/Mutation'}
-        cursor: {$ref: '#/components/schemas/Cursor'}
-        hasMore: {type: boolean}
+          items:
+            $ref: '#/components/schemas/Mutation'
+        cursor:
+          $ref: '#/components/schemas/Cursor'
+        hasMore:
+          type: boolean
     Ack:
       type: object
       additionalProperties: false
-      required: [cursor]
+      required:
+      - cursor
       properties:
-        cursor: {$ref: '#/components/schemas/Cursor'}
+        cursor:
+          $ref: '#/components/schemas/Cursor'
     Problem:
       type: object
       additionalProperties: false
-      required: [type, status, code]
+      required:
+      - type
+      - status
+      - code
       properties:
-        type: {type: string, format: uri-reference, maxLength: 160}
-        status: {type: integer, minimum: 400, maximum: 599}
+        type:
+          type: string
+          format: uri-reference
+          maxLength: 160
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
         code:
           type: string
-          enum: [invalid_request, invalid_cursor, unauthorized, forbidden, not_found, idempotency_conflict, revision_conflict, cursor_expired, payload_too_large, unsupported_media_type, unsupported_schema, client_upgrade_required, rate_limited, temporarily_unavailable]
-        requestId: {$ref: '#/components/schemas/Id'}
+          enum:
+          - invalid_request
+          - invalid_cursor
+          - unauthorized
+          - forbidden
+          - not_found
+          - idempotency_conflict
+          - revision_conflict
+          - cursor_expired
+          - payload_too_large
+          - unsupported_media_type
+          - unsupported_schema
+          - client_upgrade_required
+          - rate_limited
+          - temporarily_unavailable
+        requestId:
+          $ref: '#/components/schemas/Id'
+    EpochOffer:
+      type: object
+      additionalProperties: false
+      required:
+      - vault
+      - requestId
+      - epoch
+      - subject
+      - role
+      - packet
+      - commitment
+      properties:
+        vault:
+          $ref: '#/components/schemas/Id'
+        requestId:
+          $ref: '#/components/schemas/Id'
+        epoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        subject:
+          $ref: '#/components/schemas/Id'
+        role:
+          type: string
+          enum:
+          - viewer
+          - editor
+        packet:
+          type: string
+          minLength: 150
+          maxLength: 150
+          pattern: ^[A-Za-z0-9_-]+$
+        commitment:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+    ReceiverPacketProof:
+      type: object
+      additionalProperties: false
+      required:
+      - version
+      - origin
+      - vault
+      - requestId
+      - signature
+      properties:
+        version:
+          type: integer
+          const: 2
+        origin:
+          type: string
+        vault:
+          $ref: '#/components/schemas/Id'
+        requestId:
+          $ref: '#/components/schemas/Id'
+        signature:
+          type: string
+          minLength: 86
+          maxLength: 86
+          pattern: ^[A-Za-z0-9_-]+$
+    EnrollmentReceiptProofV2:
+      type: object
+      additionalProperties: false
+      required:
+      - origin
+      - vault
+      - requestId
+      - epoch
+      - secret
+      - enrollmentToken
+      - signature
+      properties:
+        origin:
+          type: string
+        vault:
+          $ref: '#/components/schemas/Id'
+        requestId:
+          $ref: '#/components/schemas/Id'
+        epoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        secret:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+        enrollmentToken:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+        signature:
+          type: string
+          minLength: 86
+          maxLength: 86
+          pattern: ^[A-Za-z0-9_-]+$
+    CredentialChallengeRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - origin
+      - vault
+      - device
+      - epoch
+      - requestId
+      - tokenHash
+      properties:
+        origin:
+          type: string
+          maxLength: 255
+        vault:
+          $ref: '#/components/schemas/Id'
+        device:
+          $ref: '#/components/schemas/Id'
+        epoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        requestId:
+          $ref: '#/components/schemas/Id'
+        tokenHash:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+    CredentialChallenge:
+      type: object
+      additionalProperties: false
+      required:
+      - origin
+      - vault
+      - device
+      - epoch
+      - requestId
+      - tokenHash
+      - challengeId
+      - challenge
+      - expiresAt
+      properties:
+        origin:
+          type: string
+          maxLength: 255
+        vault:
+          $ref: '#/components/schemas/Id'
+        device:
+          $ref: '#/components/schemas/Id'
+        epoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        requestId:
+          $ref: '#/components/schemas/Id'
+        tokenHash:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+        challengeId:
+          $ref: '#/components/schemas/Id'
+        challenge:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+        expiresAt:
+          type: integer
+          minimum: 0
+    CredentialRegistration:
+      type: object
+      additionalProperties: false
+      required:
+      - origin
+      - vault
+      - device
+      - epoch
+      - requestId
+      - tokenHash
+      - challengeId
+      - challenge
+      - expiresAt
+      - token
+      - signature
+      properties:
+        origin:
+          type: string
+          maxLength: 255
+        vault:
+          $ref: '#/components/schemas/Id'
+        device:
+          $ref: '#/components/schemas/Id'
+        epoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        requestId:
+          $ref: '#/components/schemas/Id'
+        tokenHash:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+        challengeId:
+          $ref: '#/components/schemas/Id'
+        challenge:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+        expiresAt:
+          type: integer
+          minimum: 0
+        token:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]+$
+        signature:
+          type: string
+          minLength: 86
+          maxLength: 86
+          pattern: ^[A-Za-z0-9_-]+$
+    EpochOfferReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - device
+      - epoch
+      properties:
+        device:
+          $ref: '#/components/schemas/Id'
+        epoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+    EpochPacket:
+      type: object
+      additionalProperties: false
+      required:
+      - requestId
+      - device
+      - epoch
+      - packet
+      properties:
+        requestId:
+          $ref: '#/components/schemas/Id'
+        device:
+          $ref: '#/components/schemas/Id'
+        epoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        packet:
+          type: string
+          minLength: 150
+          maxLength: 150
+          pattern: ^[A-Za-z0-9_-]+$
+    OneUseEnrollmentReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - requestId
+      - deviceId
+      - expiresAt
+      properties:
+        requestId:
+          $ref: '#/components/schemas/Id'
+        deviceId:
+          $ref: '#/components/schemas/Id'
+        expiresAt:
+          type: integer
+          minimum: 0
+    DeviceCredentialReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - device
+      - vault
+      - epoch
+      - rights
+      - expiresAt
+      properties:
+        device:
+          $ref: '#/components/schemas/Id'
+        vault:
+          $ref: '#/components/schemas/Id'
+        epoch:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        rights:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          items:
+            type: string
+            enum:
+            - read
+            - write
+            - ack
+        expiresAt:
+          type: integer
+          minimum: 0

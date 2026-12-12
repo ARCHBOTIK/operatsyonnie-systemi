@@ -1,12 +1,16 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
+using SecurePassword.SyncStorage;
 
 namespace SecurePassword.NativeHpkeInterop;
 
 internal static class InteropCheck
 {
     internal static byte[] Run(nint library, string vectorJson, byte[]? packetFromPeer)
+        => Run(new OpenSslHpke(library), vectorJson, packetFromPeer);
+
+    internal static byte[] Run(IAuthenticatedHpke hpke, string vectorJson, byte[]? packetFromPeer)
     {
         using var document = JsonDocument.Parse(vectorJson);
         var vector = document.RootElement;
@@ -23,7 +27,6 @@ internal static class InteropCheck
         var associated = Hex(message, "aad");
         var expected = Hex(message, "pt");
         byte[] published = [.. Hex(vector, "enc"), .. Hex(message, "ct")];
-        var hpke = new OpenSslHpke(library);
         try
         {
             Check(hpke.Open(ownerPublic, receiverPrivate, info, associated, published), expected);
@@ -32,6 +35,11 @@ internal static class InteropCheck
             var sealedPacket = hpke.Seal(ownerPrivate, receiverPublic, info, associated, expected);
             Check(hpke.Open(ownerPublic, receiverPrivate, info, associated, sealedPacket), expected);
             Reject(() => hpke.Open(receiverPublic, receiverPrivate, info, associated, sealedPacket));
+            Reject(() => hpke.Open(ownerPublic, ownerPrivate, info, associated, sealedPacket));
+            Reject(() => hpke.Seal(ownerPrivate, new byte[32], info, associated, expected));
+            var lowOrder=new byte[32];lowOrder[0]=1;
+            Reject(() => hpke.Seal(ownerPrivate,lowOrder,info,associated,expected));
+            Reject(() => hpke.Open(new byte[32],receiverPrivate,info,associated,sealedPacket));
             var wrongInfo = info.ToArray();
             wrongInfo[0] ^= 1;
             Reject(() => hpke.Open(ownerPublic, receiverPrivate, wrongInfo, associated, sealedPacket));
@@ -48,7 +56,7 @@ internal static class InteropCheck
         }
     }
 
-    private static void CheckEpochBox(OpenSslHpke hpke, byte[] ownerPrivate, byte[] receiverPublic,
+    private static void CheckEpochBox(IAuthenticatedHpke hpke, byte[] ownerPrivate, byte[] receiverPublic,
         byte[] receiverPrivate, byte[] ownerPublic)
     {
         Check(hpke.PublicKey(ownerPrivate), ownerPublic);

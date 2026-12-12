@@ -1,0 +1,20 @@
+{
+  "runtime": "win-x64",
+  "version": "3.5.10",
+  "file": "libcrypto-3-x64.dll",
+  "sha256": "b133d3380942aadaa80ef3453c7eb883a63fb5d246660e10dbf13fbfc264fc85",
+  "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+  "sourceSha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+  "license": "Apache-2.0",
+  "target": "VC-WIN64A",
+  "asm": true,
+  "nasm": "3.01",
+  "nasmArchiveSha256": "e0ba5157007abc7b1a65118a96657a961ddf55f7e3f632ee035366dfce039ca4",
+  "perl": "5.42.3.1",
+  "perlArchiveSha256": "6a081a811781c30aca51dbc036afd93092af91e3297901f02c17043795a10690",
+  "compiler": "MSVC 19.51.36260 x64",
+  "linker": "14.51.36260",
+  "configuration": "configuration.txt",
+  "acceptance": "PASS stage 4 ASM Release RFC 9180 Auth, negative cases and shared v2 workflow. Android interop and SP-012 pending.",
+  "noFilenames": true
+}

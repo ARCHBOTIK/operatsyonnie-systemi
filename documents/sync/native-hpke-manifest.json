@@ -1,0 +1,18 @@
+{
+  "version": "3.5.10",
+  "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+  "sourceSha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+  "license": "Apache-2.0",
+  "androidNdk": "27.2.12479018",
+  "androidMinSdk": 24,
+  "windowsAbi": "win-x64",
+  "artifacts": [{
+    "runtime": "win-x64",
+    "path": "native/hpke/win-x64/libcrypto-3-x64.dll",
+    "sha256": "b133d3380942aadaa80ef3453c7eb883a63fb5d246660e10dbf13fbfc264fc85",
+    "licenseFile": "native/hpke/win-x64/LICENSE-OpenSSL.txt",
+    "licenseSha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+    "provenance": "native/hpke/win-x64/provenance.json",
+    "acceptance": "Windows ASM Release native RFC9180 Auth vectors and shared workflow passed; Android interoperability and SP-012 pending"
+  }]
+}

@@ -5,6 +5,9 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+import sys
+import stat
+from unittest.mock import patch
 
 from snapshot import capture, restore_verified
 
@@ -52,6 +55,45 @@ class BackupChecks(unittest.TestCase):
             restore_verified(self.archive,value,self.restored)
         self.assertFalse(self.restored.exists())
         self.assertEqual(self.origin.read_bytes(),old)
+
+    def test_file_and_directory_fsync_are_ordered_and_failure_is_reported(self):
+        real_sync=os.fsync
+        observed=[]
+        def verify(fd):
+            mode=os.fstat(fd).st_mode
+            observed.append('directory' if stat.S_ISDIR(mode) else 'file')
+            if stat.S_ISDIR(mode):
+                raise OSError('synthetic directory sync failure')
+            real_sync(fd)
+        with patch('snapshot.os.fsync',side_effect=verify):
+            with self.assertRaisesRegex(OSError,'directory sync failure'):
+                capture(self.origin,self.archive)
+        self.assertEqual(observed,['file','directory'])
+        self.assertEqual(stat.S_IMODE(self.archive.stat().st_mode),0o600)
+        self.assertEqual(self.archive.stat().st_uid,os.getuid())
+        with self.assertRaises(FileExistsError):
+            capture(self.origin,self.archive)
+
+    def test_process_exit_before_publication_preserves_live_database(self):
+        original=self.origin.read_bytes()
+        child=subprocess.run([sys.executable,'-B','-c',"""
+from pathlib import Path
+import os,sys
+import snapshot
+def exit_before_publish(*args):
+    os._exit(73)
+snapshot.os.link=exit_before_publish
+snapshot.capture(Path(sys.argv[1]), Path(sys.argv[2]))
+""",str(self.origin),str(self.archive)],cwd=Path(__file__).parent,timeout=20)
+        self.assertEqual(child.returncode,73)
+        self.assertFalse(self.archive.exists())
+        self.assertEqual(self.origin.read_bytes(),original)
+        for draft in self.root.glob('.sync-*'):
+            self.assertEqual(stat.S_IMODE(draft.stat().st_mode),0o600)
+        restore_verified(self.archive,capture(self.origin,self.archive),self.restored)
+        with closing(sqlite3.connect(self.restored)) as db:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(),('ok',))
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM events').fetchone(),(1,))
 
     def test_disallows_mixed_credential_database(self):
         with closing(sqlite3.connect(self.origin)) as conn:

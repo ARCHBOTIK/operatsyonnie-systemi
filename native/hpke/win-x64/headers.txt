@@ -1,0 +1,174 @@
+Microsoft (R) COFF/PE Dumper Version 14.51.36260.0
+Copyright (C) Microsoft Corporation.  All rights reserved.
+
+
+Dump of file libcrypto-3-x64.dll
+
+PE signature found
+
+File Type: DLL
+
+FILE HEADER VALUES
+            8664 machine (x64)
+               6 number of sections
+        7B328E10 time date stamp
+               0 file pointer to symbol table
+               0 number of symbols
+              F0 size of optional header
+            2022 characteristics
+                   Executable
+                   Application can handle large (>2GB) addresses
+                   DLL
+
+OPTIONAL HEADER VALUES
+             20B magic # (PE32+)
+           14.51 linker version
+          34D400 size of code
+          1A2A00 size of initialized data
+               0 size of uninitialized data
+          34DEE0 entry point (000000018034DEE0)
+            1000 base of code
+       180000000 image base (0000000180000000 to 00000001804F2FFF)
+            1000 section alignment
+             200 file alignment
+            6.00 operating system version
+            0.00 image version
+            6.00 subsystem version
+               0 Win32 version
+          4F3000 size of image
+             400 size of headers
+               0 checksum
+               2 subsystem (Windows GUI)
+            4160 DLL characteristics
+                   High Entropy Virtual Addresses
+                   Dynamic base
+                   NX compatible
+                   Control Flow Guard
+          100000 size of stack reserve
+            1000 size of stack commit
+          100000 size of heap reserve
+            1000 size of heap commit
+               0 loader flags
+              10 number of directories
+          488F90 [   2BAA0] RVA [size] of Export Directory
+          4B4A30 [     140] RVA [size] of Import Directory
+          4E5000 [     3C0] RVA [size] of Resource Directory
+          4BD000 [   27C9C] RVA [size] of Exception Directory
+               0 [       0] RVA [size] of Certificates Directory
+          4E6000 [    CD24] RVA [size] of Base Relocation Directory
+          462980 [      54] RVA [size] of Debug Directory
+               0 [       0] RVA [size] of Architecture Directory
+               0 [       0] RVA [size] of Global Pointer Directory
+               0 [       0] RVA [size] of Thread Storage Directory
+          462840 [     140] RVA [size] of Load Configuration Directory
+               0 [       0] RVA [size] of Bound Import Directory
+          34F000 [     648] RVA [size] of Import Address Table Directory
+               0 [       0] RVA [size] of Delay Import Directory
+               0 [       0] RVA [size] of COM Descriptor Directory
+               0 [       0] RVA [size] of Reserved Directory
+
+
+SECTION HEADER #1
+   .text name
+  34D296 virtual size
+    1000 virtual address (0000000180001000 to 000000018034E295)
+  34D400 size of raw data
+     400 file pointer to raw data (00000400 to 0034D7FF)
+       0 file pointer to relocation table
+       0 file pointer to line numbers
+       0 number of relocations
+       0 number of line numbers
+60000020 flags
+         Code
+         Execute Read
+
+SECTION HEADER #2
+  .rdata name
+  166D2E virtual size
+  34F000 virtual address (000000018034F000 to 00000001804B5D2D)
+  166E00 size of raw data
+  34D800 file pointer to raw data (0034D800 to 004B45FF)
+       0 file pointer to relocation table
+       0 file pointer to line numbers
+       0 number of relocations
+       0 number of line numbers
+40000040 flags
+         Initialized Data
+         Read Only
+
+  Debug Directories
+
+        Time Type        Size      RVA  Pointer
+    -------- ------- -------- -------- --------
+    7B328E10 coffgrp      29C 00462A5C   46125C
+    7B328E10 repro         24 00462CF8   4614F8    94 22 6A 2D 41 CC 6B D2 4E A2 5D 95 1B 97 B1 B2 7B 67 0C 1D 7F 49 4D 9A 62 9A 56 E7 10 8E 32 7B
+    7B328E10 dllchar        4 00462D1C   46151C
+
+        00000001 extended DLL characteristics
+                   CET compatible
+
+SECTION HEADER #3
+   .data name
+    6B40 virtual size
+  4B6000 virtual address (00000001804B6000 to 00000001804BCB3F)
+    4200 size of raw data
+  4B4600 file pointer to raw data (004B4600 to 004B87FF)
+       0 file pointer to relocation table
+       0 file pointer to line numbers
+       0 number of relocations
+       0 number of line numbers
+C0000040 flags
+         Initialized Data
+         Read Write
+
+SECTION HEADER #4
+  .pdata name
+   27C9C virtual size
+  4BD000 virtual address (00000001804BD000 to 00000001804E4C9B)
+   27E00 size of raw data
+  4B8800 file pointer to raw data (004B8800 to 004E05FF)
+       0 file pointer to relocation table
+       0 file pointer to line numbers
+       0 number of relocations
+       0 number of line numbers
+40000040 flags
+         Initialized Data
+         Read Only
+
+SECTION HEADER #5
+   .rsrc name
+     3C0 virtual size
+  4E5000 virtual address (00000001804E5000 to 00000001804E53BF)
+     400 size of raw data
+  4E0600 file pointer to raw data (004E0600 to 004E09FF)
+       0 file pointer to relocation table
+       0 file pointer to line numbers
+       0 number of relocations
+       0 number of line numbers
+40000040 flags
+         Initialized Data
+         Read Only
+
+SECTION HEADER #6
+  .reloc name
+    CD24 virtual size
+  4E6000 virtual address (00000001804E6000 to 00000001804F2D23)
+    CE00 size of raw data
+  4E0A00 file pointer to raw data (004E0A00 to 004ED7FF)
+       0 file pointer to relocation table
+       0 file pointer to line numbers
+       0 number of relocations
+       0 number of line numbers
+42000040 flags
+         Initialized Data
+         Discardable
+         Read Only
+
+  Summary
+
+        7000 .data
+       28000 .pdata
+      167000 .rdata
+        D000 .reloc
+        1000 .rsrc
+      34E000 .text

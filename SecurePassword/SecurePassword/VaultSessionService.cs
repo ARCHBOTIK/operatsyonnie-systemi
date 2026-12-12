@@ -16,6 +16,8 @@ public sealed class VaultSessionService
     public event Action? StateChanged;
 
     public bool IsAuthenticated { get; private set; }
+    private long generation;
+    public long Generation => Interlocked.Read(ref generation);
 
     public bool LockOnExit
     {
@@ -69,6 +71,7 @@ public sealed class VaultSessionService
 
     public void MarkAuthenticated()
     {
+        Interlocked.Increment(ref generation);
         IsAuthenticated = true;
         RecordActivity();
         StartInactivityMonitor();
@@ -81,6 +84,7 @@ public sealed class VaultSessionService
             return;
 
         IsAuthenticated = false;
+        Interlocked.Increment(ref generation);
         StopInactivityMonitor();
         NotifyStateChanged();
     }

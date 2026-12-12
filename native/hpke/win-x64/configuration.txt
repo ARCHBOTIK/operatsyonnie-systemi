@@ -1,0 +1,309 @@
+
+Command line (with current working directory = .):
+
+    <PERL_BIN>\perl.exe Configure VC-WIN64A --release no-filenames no-makedepend no-autoload-config no-module no-engine no-apps no-tests no-docs CFLAGS=/O2 /MD /GS /sdl /guard:cf LDFLAGS=/DYNAMICBASE /NXCOMPAT /guard:cf /CETCOMPAT /Brepro
+
+Perl information:
+
+    <PERL_BIN>\perl.exe
+    5.42.3 for MSWin32-x64-multi-thread
+
+Enabled features:
+
+    argon2
+    aria
+    asm
+    async
+    atexit
+    autoalginit
+    autoerrinit
+    bf
+    blake2
+    bulk
+    cached-fetch
+    camellia
+    winstore
+    cast
+    chacha
+    cmac
+    cmp
+    cms
+    comp
+    ct
+    default-thread-pool
+    deprecated
+    des
+    dgram
+    dh
+    dsa
+    dso
+    dtls
+    ec
+    ec2m
+    ecdh
+    ecdsa
+    ecx
+    err
+    gost
+    http
+    idea
+    integrity-only-ciphers
+    legacy
+    md4
+    mdc2
+    ml-dsa
+    ml-kem
+    multiblock
+    nextprotoneg
+    ocb
+    ocsp
+    pic
+    pinshared
+    poly1305
+    posix-io
+    psk
+    quic
+    unstable-qlog
+    rc2
+    rc4
+    rdrand
+    rfc3779
+    rmd160
+    scrypt
+    secure-memory
+    seed
+    shared
+    siphash
+    siv
+    slh-dsa
+    sm2
+    sm2-precomp
+    sm3
+    sm4
+    sock
+    srp
+    srtp
+    sse2
+    ssl
+    ssl-trace
+    static-engine
+    stdio
+    thread-pool
+    threads
+    tls
+    tls-deprecated-ec
+    ts
+    ui-console
+    uplink
+    whirlpool
+    tls1
+    tls1-method
+    tls1_1
+    tls1_1-method
+    tls1_2
+    tls1_2-method
+    tls1_3
+    dtls1
+    dtls1-method
+    dtls1_2
+    dtls1_2-method
+
+Disabled features:
+
+    acvp-tests             [cascade] OPENSSL_NO_ACVP_TESTS
+    afalgeng               [cascade] OPENSSL_NO_AFALGENG
+    apps                   [option]  OPENSSL_NO_APPS
+    asan                   [default] OPENSSL_NO_ASAN
+    autoload-config        [option]  OPENSSL_NO_AUTOLOAD_CONFIG
+    brotli                 [default] OPENSSL_NO_BROTLI
+    brotli-dynamic         [default] OPENSSL_NO_BROTLI_DYNAMIC
+    buildtest-c++          [default]
+    capieng                [cascade] OPENSSL_NO_CAPIENG
+    crypto-mdebug          [default] OPENSSL_NO_CRYPTO_MDEBUG
+    demos                  [default] OPENSSL_NO_DEMOS
+    h3demo                 [default] OPENSSL_NO_H3DEMO
+    hqinterop              [default] OPENSSL_NO_HQINTEROP
+    devcryptoeng           [default] OPENSSL_NO_DEVCRYPTOENG
+    docs                   [option]  OPENSSL_NO_DOCS
+    dynamic-engine         [cascade]
+    ec_nistp_64_gcc_128    [default] OPENSSL_NO_EC_NISTP_64_GCC_128
+    egd                    [default] OPENSSL_NO_EGD
+    engine                 [option]  OPENSSL_NO_ENGINE (skip engines, crypto\engine)
+    external-tests         [default] OPENSSL_NO_EXTERNAL_TESTS
+    filenames              [option]  OPENSSL_NO_FILENAMES
+    fips                   [default]
+    fips-securitychecks    [cascade] OPENSSL_NO_FIPS_SECURITYCHECKS
+    fips-post              [cascade] OPENSSL_NO_FIPS_POST
+    fips-jitter            [default] OPENSSL_NO_FIPS_JITTER
+    fuzz-afl               [default] OPENSSL_NO_FUZZ_AFL
+    fuzz-libfuzzer         [default] OPENSSL_NO_FUZZ_LIBFUZZER
+    jitter                 [default] OPENSSL_NO_JITTER
+    ktls                   [default] OPENSSL_NO_KTLS
+    loadereng              [cascade] OPENSSL_NO_LOADERENG
+    makedepend             [option]
+    md2                    [default] OPENSSL_NO_MD2 (skip crypto\md2)
+    module                 [option]
+    msan                   [default] OPENSSL_NO_MSAN
+    padlockeng             [cascade] OPENSSL_NO_PADLOCKENG
+    pie                    [default] OPENSSL_NO_PIE
+    rc5                    [default] OPENSSL_NO_RC5 (skip crypto\rc5)
+    sctp                   [default] OPENSSL_NO_SCTP
+    sslkeylog              [default] OPENSSL_NO_SSLKEYLOG
+    tests                  [option]  OPENSSL_NO_TESTS
+    tfo                    [default] OPENSSL_NO_TFO
+    trace                  [default] OPENSSL_NO_TRACE
+    ubsan                  [default] OPENSSL_NO_UBSAN
+    unit-test              [default] OPENSSL_NO_UNIT_TEST
+    weak-ssl-ciphers       [default] OPENSSL_NO_WEAK_SSL_CIPHERS
+    zlib                   [default] OPENSSL_NO_ZLIB
+    zlib-dynamic           [default] OPENSSL_NO_ZLIB_DYNAMIC
+    zstd                   [default] OPENSSL_NO_ZSTD
+    zstd-dynamic           [default] OPENSSL_NO_ZSTD_DYNAMIC
+    ssl3                   [default] OPENSSL_NO_SSL3
+    ssl3-method            [default] OPENSSL_NO_SSL3_METHOD
+
+Config target attributes:
+
+    AR => "lib",
+    ARFLAGS => "/nologo",
+    AS => "nasm",
+    ASFLAGS => "-g",
+    CC => "cl",
+    CFLAGS => "/W3 /wd4090 /nologo /O2",
+    CPP => "\$(CC) /EP /C",
+    HASHBANGPERL => "/usr/bin/env perl",
+    LD => "link",
+    LDFLAGS => "/nologo /debug",
+    MT => "mt",
+    MTFLAGS => "-nologo",
+    RANLIB => "CODE(0x12fc891aac8)",
+    RC => "rc",
+    ar_resp_delim => "
+",
+    aroutflag => "/out:",
+    asflags => "-Ox -f win64 -DNEAR",
+    asm_arch => "x86_64",
+    asoutflag => "-o ",
+    bin_cflags => "/Zi /Fdapp.pdb",
+    bin_lflags => "setargv.obj /subsystem:console /opt:ref",
+    bn_ops => "SIXTY_FOUR_BIT",
+    build_file => "makefile",
+    build_scheme => [ "unified", "windows", "VC-common" ],
+    cflags => "/GF /Gy /MD",
+    coutflag => "/Fo",
+    cppflags => "",
+    defines => [ "OPENSSL_BUILDING_OPENSSL", "OPENSSL_SYS_WIN32", "WIN32_LEAN_AND_MEAN", "UNICODE", "_UNICODE", "_CRT_SECURE_NO_DEPRECATE", "_WINSOCK_DEPRECATED_NO_WARNINGS" ],
+    disable => [  ],
+    dso_cflags => "/Zi /Fddso.pdb",
+    dso_scheme => "win32",
+    enable => [  ],
+    ex_libs => "ws2_32.lib gdi32.lib advapi32.lib crypt32.lib user32.lib",
+    includes => [  ],
+    ld_implib_flag => "/implib:",
+    ld_resp_delim => "
+",
+    lddefflag => "/def:",
+    ldoutflag => "/out:",
+    ldpostoutflag => "",
+    ldresflag => " ",
+    lflags => "",
+    lib_cflags => "/Zi /Fdossl_static.pdb",
+    lib_cppflags => "",
+    lib_defines => [ "L_ENDIAN" ],
+    makedep_scheme => "VC",
+    makedepcmd => "\$(CC) /Zs /showIncludes",
+    module_cflags => "",
+    module_cxxflags => undef,
+    module_ldflags => "/dll",
+    mtinflag => "-manifest ",
+    mtoutflag => "-outputresource:",
+    multilib => "-x64",
+    perl_platform => "Windows::MSVC",
+    perlasm_scheme => "nasm",
+    rcoutflag => "/fo",
+    shared_cflag => "",
+    shared_defflag => "",
+    shared_defines => [  ],
+    shared_ldflag => "/dll",
+    shared_rcflag => "",
+    shared_target => "win-shared",
+    sys_id => "WIN64A",
+    thread_defines => [  ],
+    thread_scheme => "winthreads",
+    unistd => "<unistd.h>",
+    uplink_arch => "x86_64",
+
+Recorded environment:
+
+    AR =
+    ARFLAGS =
+    AS =
+    ASFLAGS =
+    BUILDFILE =
+    CC =
+    CFLAGS =
+    CPP =
+    CPPDEFINES =
+    CPPFLAGS =
+    CPPINCLUDES =
+    CROSS_COMPILE =
+    CXX =
+    CXXFLAGS =
+    HASHBANGPERL =
+    LD =
+    LDFLAGS =
+    LDLIBS =
+    MT =
+    MTFLAGS =
+    OBJCOPY =
+    OPENSSL_LOCAL_CONFIG_DIR =
+    PERL =
+    RANLIB =
+    RC =
+    RCFLAGS =
+    RM =
+    WINDRES =
+    __CNF_CFLAGS =
+    __CNF_CPPDEFINES =
+    __CNF_CPPFLAGS =
+    __CNF_CPPINCLUDES =
+    __CNF_CXXFLAGS =
+    __CNF_LDFLAGS =
+    __CNF_LDLIBS =
+
+Makevars:
+
+    AR              = lib
+    ARFLAGS         = /nologo
+    AS              = nasm
+    ASFLAGS         = -g
+    CC              = cl
+    CFLAGS          = /O2 /MD /GS /sdl /guard:cf
+    CPP             = $(CC) /EP /C
+    CPPDEFINES      =
+    CPPFLAGS        =
+    CPPINCLUDES     =
+    CXXFLAGS        =
+    HASHBANGPERL    = /usr/bin/env perl
+    LD              = link
+    LDFLAGS         = /DYNAMICBASE /NXCOMPAT /guard:cf /CETCOMPAT /Brepro
+    LDLIBS          =
+    MT              = mt
+    MTFLAGS         = -nologo
+    PERL            = <PERL_BIN>\perl.exe
+    RC              = rc
+    RCFLAGS         =
+
+NOTE: These variables only represent the configuration view.  The build file
+template may have processed these variables further, please have a look at the
+build file for more exact data:
+    makefile
+
+build file:
+
+    makefile
+
+build file templates:
+
+    Configurations\common0.tmpl
+    Configurations\windows-makefile.tmpl

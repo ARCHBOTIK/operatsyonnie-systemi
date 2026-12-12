@@ -18,3 +18,4 @@ SecurePassword/SecurePassword/SecurePassword.csproj.user
 /experiments/**/bin
 /experiments/**/obj
 /.venv-preview
+/server/sync/nonce-authority/node_modules

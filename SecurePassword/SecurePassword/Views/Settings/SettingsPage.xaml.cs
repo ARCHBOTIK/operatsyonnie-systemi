@@ -75,7 +75,8 @@ public partial class SettingsPage : ContentPage
         try
         {
             if (Navigation.ModalStack.LastOrDefault() == this)
-                await Navigation.PushModalAsync(new DevicesPage());
+                await Navigation.PushModalAsync(new DevicesPage(await HttpDeviceAccessSource.CreateAsync(_session,
+                    DevicePairingPage.SharedHttp,DevicePairingPage.SharedHpke)));
         }
         catch (Exception exception)
         {

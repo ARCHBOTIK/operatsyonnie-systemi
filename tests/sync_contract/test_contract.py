@@ -96,14 +96,17 @@ class ContractTests(unittest.TestCase):
                     {p["name"] for p in params if p["in"] == "path" and p["required"]},
                 )
                 if verb == "post":
-                    self.assertIn(("header", "Idempotency-Key"), names)
+                    if (not op.get("x-enrollment-required") and not op.get("x-rotation-required")) or op["operationId"] == "enrollDevice":
+                        self.assertIn(("header", "Idempotency-Key"), names)
                     self.assertTrue(op["requestBody"]["required"])
                 self.assertIn("429", op["responses"])
                 self.assertIn("default", op["responses"])
                 schemes = SPEC["components"]["securitySchemes"]
                 for auth in op.get("security", SPEC["security"]):
                     self.assertTrue(set(auth) <= set(schemes))
-        self.assertEqual(len(seen), 5)
+        self.assertEqual(len(seen), 17)
+        self.assertEqual({p.rsplit('/',1)[-1] for p in SPEC['paths'] if p.startswith('/sync/v1/rotation/')},
+                         {'current','inspect','begin','publish','packet','receipt','activate'})
 
     def test_generated_client_routes_local_fixture(self):
         calls = []
