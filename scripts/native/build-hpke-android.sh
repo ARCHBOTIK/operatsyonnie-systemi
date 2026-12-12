@@ -23,7 +23,10 @@ for spec in android-arm64:arm64-v8a android-x86_64:x86_64; do
     cd "$output/$abi/openssl-3.5.10"
     # API 24 matches the MAUI project's SupportedOSPlatformVersion.
     # Static PIC objects linked into an isolated DSO; no source modifications.
-    perl Configure "$target" --release -D__ANDROID_API__=24 no-shared no-module no-engine no-autoload-config no-apps no-tests no-docs \
+    # OpenSSL 3.5.10 refuses a bare -D combined with CFLAGS= or LDFLAGS=.
+    # 15-android.conf reads the API selector from CPPFLAGS as well.
+    perl Configure "$target" --release no-shared no-module no-engine no-autoload-config no-apps no-tests no-docs no-filenames \
+      'CPPFLAGS=-D__ANDROID_API__=24' \
       'CFLAGS=-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffile-prefix-map='"$output"'=/build' \
       'LDFLAGS=-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384'
     make -j"${JOBS:-2}" build_generated
