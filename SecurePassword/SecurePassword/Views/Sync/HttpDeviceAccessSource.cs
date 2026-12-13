@@ -20,7 +20,7 @@ internal sealed class HttpDeviceAccessSource : IDeviceAccessSource,IKeyRotationS
         enrollment=new(http,version,hpke,SyncProtectedStorage.ReadIdentityAsync,SyncProtectedStorage.ReadEnrollmentAsync,
             SyncProtectedStorage.SaveEnrollmentAsync,()=>session.IsAuthenticated?session.Generation:null);
         rotation=new(http,version,hpke,SyncProtectedStorage.ReadIdentityAsync,()=>SecureStorage.Default.GetAsync(SyncProtectedStorage.Rotation),
-            value=>SecureStorage.Default.SetAsync(SyncProtectedStorage.Rotation,value),(p,ct)=>enrollment.CredentialAsync(p,ct),()=>session.IsAuthenticated?session.Generation:null);
+            value=>SyncProtectedStorage.WriteAsync(SyncProtectedStorage.Rotation,value),(p,ct)=>enrollment.CredentialAsync(p,ct),()=>session.IsAuthenticated?session.Generation:null);
         session.StateChanged+=Changed;
     }
     internal static async Task<IDeviceAccessSource?> CreateAsync(VaultSessionService session,HttpClient http,IAuthenticatedHpke? hpke)

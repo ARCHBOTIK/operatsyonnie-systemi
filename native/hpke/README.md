@@ -50,11 +50,12 @@ still mandatory; a successful linker is not approval.
 The acceptance-only `.github/workflows/hpke-native.yml` prepares Windows native
 vectors, Linux builds of both Android ABIs, isolated x64 AVD instrumentation,
 Windows→Android and Android→Windows packets. A push requires the exact acceptance
-branch and the explicit `[sp056-ci]` commit marker for jobs to run. Arm64
-runtime/device and actual MAUI SecureStorage/lock acceptance remain separate.
+branch and the explicit `[sp056-ci]` commit marker for jobs to run. The additional
+`[packaged-only]` marker skips both native rebuilds for an installed retest.
+Arm64 execution and physical-device acceptance remain separate.
 Use the isolated package `com.hillariot.vaultpass.hpkeinterop1205`; production
-data and application IDs are not used by the probe. `hpke-device.sh` supplies
-the expected native hash, public vector and peer packet, runs instrumentation,
+data and application IDs are not used by the probe. `hpke-device.sh` checks
+the APK bytes, supplies the public vector and peer packet, runs instrumentation,
 and exports the Android packet for Windows verification.
 
 The Android provenance identifies the Linux build, exact commit and archive.

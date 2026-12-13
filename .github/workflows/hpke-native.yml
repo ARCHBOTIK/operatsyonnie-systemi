@@ -252,7 +252,9 @@ jobs:
           kill -0 "$database_pid"
           nc -z 127.0.0.1 18756
           export SP056_DYNAMODB_LOCAL=http://127.0.0.1:18756
-          timeout 360 python3 -B scripts/native/hpke-installed.py
+          # Collect independent startup evidence even if an installed check fails.
+          lifecycle=0
+          timeout 360 python3 -B scripts/native/hpke-installed.py || lifecycle=$?
           dotnet build SecurePassword/SecurePassword/SecurePassword.csproj -c Release -f net10.0-android -p:TargetFrameworks=net10.0-android -p:AndroidPackageFormats=apk -p:AndroidKeyStore=false -p:RunAOTCompilation=false -p:ApplicationId=com.hillariot.vaultpass.preview -p:EnableSourceControlManagerQueries=false
           release=SecurePassword/SecurePassword/bin/Release/net10.0-android/com.hillariot.vaultpass.preview-Signed.apk
           python3 scripts/native/check-hpke-apk.py "$release"
@@ -264,6 +266,7 @@ jobs:
           grep -F 'Status: ok' artifacts/startup.log
           sleep 5
           adb shell pidof com.hillariot.vaultpass.preview
+          exit "$lifecycle"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

@@ -15,7 +15,7 @@ internal sealed class DevicePairingPage : ContentPage
     internal static HttpClient SharedHttp=>EnrollmentHttp;
     internal static IAuthenticatedHpke? SharedHpke=>Hpke;
     private static readonly DevicePairingWorkflow Workflow = new(DevicePairingClient.Default,
-        SyncProtectedStorage.ReadIdentityAsync, value => SecureStorage.Default.SetAsync(StorageKey, value), Hpke);
+        SyncProtectedStorage.ReadIdentityAsync, value => SyncProtectedStorage.WriteAsync(StorageKey, value), Hpke);
 
     private static PackagedHpkeProvider? OpenHpke()
     {
@@ -92,7 +92,7 @@ internal sealed class DevicePairingPage : ContentPage
                 var confirmed = await DisplayAlertAsync("Проверка владельца",
                     $"Сверьте сведения по независимому доверенному каналу:\n{candidate.Origin}\nХранилище {candidate.Vault:D}\nВладелец {candidate.OwnerDevice:D}\nОтпечаток ключа {fingerprint}\nNonce authority {candidate.NonceOrigin}\nTableId {candidate.AuthorityId}\nЛимит {candidate.KeyBudget}\nЭпоха {candidate.Epoch}, роль {candidate.Role}", "Подтверждаю", "Отмена");
                 if (!confirmed || operation.IsCancellationRequested || !session.IsAuthenticated || session.Generation != generation) return;
-                await SecureStorage.Default.SetAsync(ProfileKey, JsonSerializer.Serialize(candidate, EnrollmentJson.Default.SyncBootstrapProfile));
+                await SyncProtectedStorage.WriteAsync(ProfileKey, JsonSerializer.Serialize(candidate, EnrollmentJson.Default.SyncBootstrapProfile));
                 candidate=await SyncProtectedStorage.ReadProfileAsync()??throw new InvalidDataException();
                 if (operation.IsCancellationRequested || !session.IsAuthenticated || session.Generation != generation) return;
                 profile = candidate; serverAddress.Text = candidate.Origin; vaultId.Text = candidate.Vault.ToString("D");
@@ -115,7 +115,7 @@ internal sealed class DevicePairingPage : ContentPage
                 if(!session.IsAuthenticated||session.Generation!=lease)return;
                 var bundle=await OwnerBootstrap.CreateAsync(input,Hpke,async()=>await SyncProtectedStorage.ReadIdentityAsync() is not null||
                     await SyncProtectedStorage.ReadEnrollmentAsync() is not null||await SecureStorage.Default.GetAsync(ProfileKey) is not null,
-                    value=>SecureStorage.Default.SetAsync(SyncProtectedStorage.Owner,value),()=>session.IsAuthenticated?session.Generation:null,operation.Token);
+                    value=>SyncProtectedStorage.WriteAsync(SyncProtectedStorage.Owner,value),()=>session.IsAuthenticated?session.Generation:null,operation.Token);
                 if(operation.IsCancellationRequested||!session.IsAuthenticated||session.Generation!=lease)return;
                 profile=bundle.Profile;serverAddress.Text=profile.Origin;vaultId.Text=profile.Vault.ToString("D");bootstrapData.Text=string.Empty;
                 ShowPublicProfile(bundle.Genesis,bundle.Profile);
@@ -139,7 +139,7 @@ internal sealed class DevicePairingPage : ContentPage
                 var token=await engine.CredentialAsync(profile,operation.Token)??throw new InvalidDataException();
                 var storage=$"securepassword.owner-offer.{profile.Vault:N}.{profile.Epoch}.{approval.RequestId:N}";
                 var owner=new OwnerEnrollmentWorkflow(EnrollmentHttp,typeof(DevicePairingClient).Assembly.GetName().Version!.ToString(3),Hpke,
-                    SyncProtectedStorage.ReadIdentityAsync,()=>SecureStorage.Default.GetAsync(storage),value=>SecureStorage.Default.SetAsync(storage,value),
+                    SyncProtectedStorage.ReadIdentityAsync,()=>SecureStorage.Default.GetAsync(storage),value=>SyncProtectedStorage.WriteAsync(storage,value),
                     ()=>session.IsAuthenticated?session.Generation:null);
                 await owner.ApproveAsync(profile,approval,engine.Active??throw new InvalidDataException(),token,operation.Token);
                 if(visible&&session.IsAuthenticated&&session.Generation==lease&&!operation.IsCancellationRequested)
@@ -243,7 +243,7 @@ internal sealed class DevicePairingPage : ContentPage
     private DeviceRotationWorkflow CreateRotationWorkflow(DeviceEnrollmentWorkflow engine)=>new(EnrollmentHttp,
         typeof(DevicePairingClient).Assembly.GetName().Version!.ToString(3),Hpke!,
         SyncProtectedStorage.ReadIdentityAsync,()=>SecureStorage.Default.GetAsync(SyncProtectedStorage.Rotation),
-        value=>SecureStorage.Default.SetAsync(SyncProtectedStorage.Rotation,value),(p,ct)=>engine.CredentialAsync(p,ct),
+        value=>SyncProtectedStorage.WriteAsync(SyncProtectedStorage.Rotation,value),(p,ct)=>engine.CredentialAsync(p,ct),
         ()=>session.IsAuthenticated?session.Generation:null);
 
     private async Task RecoverAuthorityAsync()
@@ -310,7 +310,7 @@ internal sealed class DevicePairingPage : ContentPage
         var candidate = new NonceWriterSession(EnrollmentHttp,
             typeof(DevicePairingClient).Assembly.GetName().Version!.ToString(3),
             Path.Combine(FileSystem.AppDataDirectory, "sync-nonce"),
-            () => SecureStorage.Default.GetAsync(storage), value => SecureStorage.Default.SetAsync(storage, value));
+            () => SecureStorage.Default.GetAsync(storage), value => SyncProtectedStorage.WriteAsync(storage, value));
         await Task.Run(()=>candidate.OpenAsync(p, credential.Device, key, token => engine.CredentialAsync(p, token), ct),ct);
         key.RequireCurrent(); ct.ThrowIfCancellationRequested();
         writer = candidate;
