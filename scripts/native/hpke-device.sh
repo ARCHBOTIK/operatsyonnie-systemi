@@ -10,10 +10,18 @@ aapt=$(find "${ANDROID_HOME:?}/build-tools" -type f -name aapt | sort -V | tail 
 actual=$("$aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 [[ "$actual" == "$package" ]] || { echo "Refusing unexpected application ID"; exit 1; }
 unzip -p "$apk" "lib/$abi/libsecurepassword_hpke.so" | cmp - "$library"
-adb install -r -t "$apk"
+if adb shell pm path "$package" | grep -q '^package:'; then
+  echo 'Use a fresh device profile without the instrumented package.' >&2
+  exit 1
+fi
+adb install -t "$apk"
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package" | grep -F 'Status: ok'
+sleep 3
+adb shell pidof "$package"
+adb shell am force-stop "$package"
 adb shell run-as "$package" mkdir -p files
 sha256sum "$library" | cut -d' ' -f1 > "$output.sha256"
-for spec in "$root/experiments/NativeHpkeInterop/Vectors/auth-x25519-aes256.json:interop-vector.json" "$windows_packet:interop-windows.bin" "$output.sha256:interop-sha256.txt"; do
+for spec in "$root/experiments/NativeHpkeInterop/Vectors/auth-x25519-aes256.json:interop-vector.json" "$windows_packet:interop-windows.bin"; do
   source=${spec%:*}; name=${spec##*:}
   adb shell -T "run-as $package sh -c 'cat > files/$name'" < "$source"
   adb exec-out run-as "$package" cat "files/$name" | cmp - "$source"

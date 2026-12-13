@@ -16,6 +16,6 @@
     <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/OwnerBootstrap.cs" Link="OwnerBootstrap.cs" />
     <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/OwnerEnrollmentWorkflow.cs" Link="OwnerEnrollmentWorkflow.cs" />
     <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/SyncServerProbe.cs" Link="SyncServerProbe.cs" />
-    <Compile Remove="Android/HpkeInstrumentation.cs" />
+    <Compile Remove="Android/*.cs" />
   </ItemGroup>
 </Project>

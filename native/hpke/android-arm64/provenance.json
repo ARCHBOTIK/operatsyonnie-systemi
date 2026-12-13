@@ -1,0 +1,19 @@
+{
+  "runtime": "android-arm64",
+  "version": "3.5.10",
+  "file": "libsecurepassword_hpke.so",
+  "sha256": "ef23117ed6f038202b63afec6e663eaeeb466a1108aada8c1bd55df295bb5925",
+  "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+  "sourceSha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+  "license": "Apache-2.0",
+  "abi": "arm64-v8a",
+  "minSdk": 24,
+  "ndk": "27.2.12479018",
+  "compiler": "Android clang 18.0.3 r522817c",
+  "recipe": "scripts/native/build-hpke-android.sh",
+  "sourceCommit": "b172c39df36d247655b736a7d216eb8f03087f7f",
+  "run": "https://github.com/ARCHBOTIK/operatsyonnie-systemi/actions/runs/49047892096",
+  "artifactId": 16648491372,
+  "archiveSha256": "73a4e7034f53f2d8cd9ed0339dab68af62f9d40d62c79d3a9773f6f3093dbfc4",
+  "acceptance": "API 24 ELF, exports, dependencies, hardening, alignment and provenance verified. Device acceptance tracked separately."
+}

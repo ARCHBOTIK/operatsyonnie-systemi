@@ -5,12 +5,18 @@ namespace SecurePassword.SyncStorage;
 
 internal sealed record HpkeNativeArtifact(string Runtime, string FileName, string Sha256, string Version);
 
-// Only source-verified Release artifacts with recorded native vectors are
-// catalogued. Android is absent until built and tested on its target platform.
+// Exact source-verified runtime bytes. Device acceptance is tracked separately
+// in the native inventory and SP-056 technical report.
 internal static class ApprovedHpkeArtifacts
 {
-    internal static readonly HpkeNativeArtifact[] All = [new("win-x64", "libcrypto-3-x64.dll",
-        "b133d3380942aadaa80ef3453c7eb883a63fb5d246660e10dbf13fbfc264fc85", "3.5.10")];
+    internal static readonly HpkeNativeArtifact[] All = [
+        new("win-x64", "libcrypto-3-x64.dll",
+            "b133d3380942aadaa80ef3453c7eb883a63fb5d246660e10dbf13fbfc264fc85", "3.5.10"),
+        new("android-arm64", "libsecurepassword_hpke.so",
+            "ef23117ed6f038202b63afec6e663eaeeb466a1108aada8c1bd55df295bb5925", "3.5.10"),
+        new("android-x64", "libsecurepassword_hpke.so",
+            "c6847ebb6bab7b820145bfb953e73e8d354e9c589eb218707a019f910eb4ed2f", "3.5.10")
+    ];
 }
 
 public sealed unsafe class PackagedHpkeProvider : IAuthenticatedHpke, IDisposable

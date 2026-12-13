@@ -2,8 +2,8 @@
 
 E и N согласованы пользователем в чате 12 декабря 2026:
 [точный проект и матрица](SP-056-architecture-proposal.md).
-Статус реализации частичный; независимой security-приёмки нет. Третий этап:
-[completion report](../../SP-056-completion-report.md).
+Независимая приёмка остаётся открытой. Результаты [третьего](../../SP-056-completion-report.md)
+и [четвёртого](../../SP-056-final-technical-report.md) этапов не меняют решения E и N.
 
 ## HPKE
 
@@ -11,8 +11,8 @@ E и N согласованы пользователем в чате 12 дека
 Прежние Auth suite 0x20/1/2, context и 80/112-byte packet не меняются.
 PackagedHpkeProvider использует отдельный libctx/default provider, проверяет
 hash и версию native artifact; Windows dependency search ограничен DLL directory
-и System32. Каталог содержит проверенный локально Windows x64 ASM Release artifact
-3.5.10; Android artifacts ещё отсутствуют и Android provider выключен.
+и System32. В [инвентаре](native-hpke-manifest.json) закреплены хеши Windows x64
+и двух сборок Android для API 24. На Android загрузчик использует NativeLibraryDir.
 V1 fallback не включается. Workflow при предоставленном provider
 создаёт реальную X25519 identity и сохраняет оба private keys атомарно в прежнем
 защищённом pending state до сети; восстановление сверяет derived public key.
@@ -20,9 +20,11 @@ V1 fallback не включается. Workflow при предоставлен�
 OpenSSL 3.5.10 выбран как поддерживаемая LTS-линия. Локальная no-asm сборка
 Windows предназначена для диагностики, не production artifact. Новая ASM Release
 сборка Windows включена в MAUI output и unsigned MSIX, hash/license проверены.
-Для Android ещё нужны проверенные arm64-v8a/x86_64 binaries, включение в
-production catalog/package и Android/Windows vectors на поставляемых binaries.
-Linux/Windows recipes и manual-only native CI подготовлены, удалённый CI не запускался.
+На четвёртом этапе Windows DLL пересобрана с no-filenames. Доказательства прежнего
+unsigned MSIX относятся к прежнему хешу. Для Android раздельно учитывать анализ
+ELF, сверку байтов Release APK и выполнение на каждой ABI. Сценарий hpke-native
+запускается на согласованной ветке по явной метке коммита или вручную при
+доступности workflow_dispatch.
 
 ## Операционная стадия E
 

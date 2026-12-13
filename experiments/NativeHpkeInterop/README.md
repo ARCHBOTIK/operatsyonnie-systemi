@@ -32,7 +32,7 @@ Follow the [Release recipe](../../native/hpke/README.md) for OpenSSL 3.5.10, NDK
 
 On Windows x64 use the ASM build in `scripts/native/build-hpke-windows.ps1`. The no-asm diagnostic is excluded from release acceptance. [OpenSSL Windows build notes](https://github.com/openssl/openssl/blob/openssl-3.5.10/NOTES-WINDOWS.md)
 
-Use `bash scripts/native/hpke-device.sh <isolated.apk> <libsecurepassword_hpke.so> windows.bin android.bin` from the repository root on the dedicated device. This also supplies `interop-sha256.txt` for the packaged library. The underlying instrumentation command is shown below.
+Use `bash scripts/native/hpke-device.sh <isolated.apk> <libsecurepassword_hpke.so> windows.bin android.bin` from the repository root on a fresh dedicated device. It compares the APK bytes to the supplied library. Instrumentation uses the compiled catalog. With DynamoDB Local on port 18756, run `SP056_DYNAMODB_LOCAL=http://127.0.0.1:18756 python3 scripts/native/hpke-installed.py` immediately afterwards. This deliberately invalidates the isolated test package's own new Android Keystore key. Never target a personal profile. The underlying vector command is shown below.
 
 ```text
 adb shell am instrument -w -r com.hillariot.vaultpass.hpkeinterop1205/.Runner

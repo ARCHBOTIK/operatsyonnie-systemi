@@ -6,13 +6,33 @@
   "androidNdk": "27.2.12479018",
   "androidMinSdk": 24,
   "windowsAbi": "win-x64",
-  "artifacts": [{
-    "runtime": "win-x64",
-    "path": "native/hpke/win-x64/libcrypto-3-x64.dll",
-    "sha256": "b133d3380942aadaa80ef3453c7eb883a63fb5d246660e10dbf13fbfc264fc85",
-    "licenseFile": "native/hpke/win-x64/LICENSE-OpenSSL.txt",
-    "licenseSha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
-    "provenance": "native/hpke/win-x64/provenance.json",
-    "acceptance": "Windows ASM Release native RFC9180 Auth vectors and shared workflow passed; Android interoperability and SP-012 pending"
-  }]
+  "artifacts": [
+    {
+      "runtime": "win-x64",
+      "path": "native/hpke/win-x64/libcrypto-3-x64.dll",
+      "sha256": "b133d3380942aadaa80ef3453c7eb883a63fb5d246660e10dbf13fbfc264fc85",
+      "licenseFile": "native/hpke/win-x64/LICENSE-OpenSSL.txt",
+      "licenseSha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+      "provenance": "native/hpke/win-x64/provenance.json",
+      "acceptance": "Windows ASM Release native RFC9180 Auth vectors and shared workflow passed; Android interoperability and SP-012 pending"
+    },
+    {
+      "runtime": "android-arm64",
+      "path": "native/hpke/android-arm64/libsecurepassword_hpke.so",
+      "sha256": "ef23117ed6f038202b63afec6e663eaeeb466a1108aada8c1bd55df295bb5925",
+      "licenseFile": "native/hpke/android-arm64/LICENSE-OpenSSL.txt",
+      "licenseSha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+      "provenance": "native/hpke/android-arm64/provenance.json",
+      "acceptance": "API 24 ELF, exports, dependencies, hardening, alignment and provenance verified. Device acceptance tracked separately."
+    },
+    {
+      "runtime": "android-x64",
+      "path": "native/hpke/android-x64/libsecurepassword_hpke.so",
+      "sha256": "c6847ebb6bab7b820145bfb953e73e8d354e9c589eb218707a019f910eb4ed2f",
+      "licenseFile": "native/hpke/android-x64/LICENSE-OpenSSL.txt",
+      "licenseSha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+      "provenance": "native/hpke/android-x64/provenance.json",
+      "acceptance": "API 24 ELF, exports, dependencies, hardening, alignment and provenance verified. Device acceptance tracked separately."
+    }
+  ]
 }

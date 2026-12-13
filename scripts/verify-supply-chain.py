@@ -25,7 +25,9 @@ def native_inventory(out):
                    "hashes": [{"alg": "SHA-256", "content": manifest["sourceSha256"]}],
                    "externalReferences": [{"type": "distribution", "url": manifest["source"]}]}]
     catalog = (ROOT / "SecurePassword/SyncStorage/Hpke/PackagedHpkeProvider.cs").read_text(encoding="utf-8")
-    if not manifest["artifacts"] or manifest["androidMinSdk"] != 24 or manifest["androidNdk"] != "27.2.12479018":
+    abis = {"android-arm64": "arm64-v8a", "android-x64": "x86_64"}
+    if (sorted(a["runtime"] for a in manifest["artifacts"]) != sorted([*abis, "win-x64"])
+            or manifest["androidMinSdk"] != 24 or manifest["androidNdk"] != "27.2.12479018"):
         raise ValueError("Missing native artifacts or unexpected Android target")
     for artifact in manifest["artifacts"]:
         path = ROOT / artifact["path"]
@@ -34,6 +36,11 @@ def native_inventory(out):
         if hashlib.sha256((ROOT / artifact["licenseFile"]).read_bytes()).hexdigest() != artifact["licenseSha256"]:
             raise ValueError("Native artifact license mismatch")
         provenance = json.loads((ROOT / artifact["provenance"]).read_text())
+        runtime = artifact["runtime"]
+        if runtime in abis and (provenance["abi"] != abis[runtime] or provenance["minSdk"] != 24
+                               or provenance["ndk"] != manifest["androidNdk"]
+                               or path != ROOT / "native/hpke" / runtime / "libsecurepassword_hpke.so"):
+            raise ValueError("Unexpected Android ABI, toolchain or library")
         if (any(provenance[k] != manifest[k] for k in ("version", "source", "sourceSha256", "license"))
                 or any(provenance[k] != artifact[k] for k in ("runtime", "sha256"))
                 or provenance["file"] != path.name or artifact["sha256"] not in catalog

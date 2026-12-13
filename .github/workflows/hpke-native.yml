@@ -149,6 +149,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -170,8 +173,10 @@ jobs:
           mkdir -p artifacts
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.2.12479018' 'platforms;android-36' 'system-images;android-36;google_apis;x86_64' 'emulator'
           curl --fail --location https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz --output artifacts/openssl.tar.gz
-          bash scripts/native/build-hpke-android.sh artifacts/openssl.tar.gz "$ANDROID_HOME/ndk/27.2.12479018" artifacts/android-native
+          bash scripts/native/build-hpke-android.sh artifacts/openssl.tar.gz "$ANDROID_HOME/ndk/27.2.12479018" artifacts/android-native > artifacts/ndk-build.log 2>&1 || { tail -n 40 artifacts/ndk-build.log; exit 1; }
           python3 scripts/native/check-android-elf.py artifacts/android-native/{arm64-v8a,x86_64}
+          cmp artifacts/android-native/arm64-v8a/libsecurepassword_hpke.so native/hpke/android-arm64/libsecurepassword_hpke.so
+          cmp artifacts/android-native/x86_64/libsecurepassword_hpke.so native/hpke/android-x64/libsecurepassword_hpke.so
           printf '%s\n' "$GITHUB_SHA" > artifacts/android-native/source-commit.txt
           sha256sum artifacts/openssl.tar.gz > artifacts/android-native/archive.sha256
           "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version > artifacts/android-native/clang.txt
@@ -180,19 +185,36 @@ jobs:
         run: |
           set -euo pipefail
           dotnet workload install maui-android
+          npm ci --ignore-scripts --prefix server/sync/nonce-authority
+          curl --fail --location https://d1ni2b6xgvw0s0.cloudfront.net/v2.x/dynamodb_local_latest.zip --output artifacts/dynamodb.zip
+          echo '667cde09f96f4785cede4d107d8066011e5eeceb5dd4566ea8c74c0d378fe919  artifacts/dynamodb.zip' | sha256sum -c -
+          unzip -q artifacts/dynamodb.zip -d artifacts/dynamodb
           dotnet build SecurePassword/SecurePassword/SecurePassword.csproj -c Debug -f net10.0-android -p:TargetFrameworks=net10.0-android -p:RuntimeIdentifier=android-x64 -p:ApplicationId=com.hillariot.vaultpass.hpkeinterop1205 -p:CustomAfterMicrosoftCommonTargets="$PWD/experiments/NativeHpkeInterop/Android/InjectHpke.targets" -p:HpkeProbeLibrary="$PWD/artifacts/android-native/x86_64/libsecurepassword_hpke.so" -p:AndroidPackageFormats=apk -p:RunAOTCompilation=false -p:EmbedAssembliesIntoApk=true -p:AndroidUseApkSigner=true
       - name: Run x64 emulator and Windows to Android vectors
         shell: bash
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          # Keep avdmanager and emulator on the same disposable AVD directory.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/sp056-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name sp056-hpke --package 'system-images;android-36;google_apis;x86_64'
+          test -s "$ANDROID_AVD_HOME/sp056-hpke.ini"
+          emulator -list-avds | grep -Fx sp056-hpke
           # Access the existing device only on this disposable hosted runner.
           # No driver installation, persistent rules or world-writable device.
           test "${{ runner.environment }}" = github-hosted && test -c /dev/kvm || { echo 'Hosted KVM device unavailable'; exit 1; }
           original_owner=$(stat -c %u /dev/kvm)
           changed=false
+          database_pid=
           cleanup() {
+            if [[ $? -ne 0 ]]; then
+              tail -n 35 artifacts/emulator.log || true
+              timeout 10 adb logcat -b crash -d -t 45 || true
+            fi
+            if [[ -n "$database_pid" ]]; then kill "$database_pid" || true; fi
             adb emu kill || true
             if $changed; then sudo chown "$original_owner" /dev/kvm; fi
           }
@@ -203,11 +225,24 @@ jobs:
           fi
           emulator -accel-check
           emulator -avd sp056-hpke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader > artifacts/emulator.log 2>&1 &
-          timeout 150 adb wait-for-device
+          emulator_pid=$!
+          for n in $(seq 1 75); do
+            kill -0 "$emulator_pid"
+            if adb get-state 2>/dev/null | grep -Fx device; then break; fi
+            sleep 2
+          done
+          adb get-state | grep -Fx device
           for n in $(seq 1 90); do test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 && break; sleep 2; done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           apk=$(find SecurePassword/SecurePassword/bin/Debug/net10.0-android -name '*Signed.apk' | head -n1)
           timeout 240 bash scripts/native/hpke-device.sh "$apk" artifacts/android-native/x86_64/libsecurepassword_hpke.so artifacts/peer/windows.bin artifacts/android.bin
+          (cd artifacts/dynamodb && exec java -Djava.library.path=DynamoDBLocal_lib -jar DynamoDBLocal.jar -inMemory -sharedDb -disableTelemetry -port 18756) > artifacts/dynamodb.log 2>&1 &
+          database_pid=$!
+          for n in $(seq 1 40); do nc -z 127.0.0.1 18756 && break; sleep 1; done
+          kill -0 "$database_pid"
+          nc -z 127.0.0.1 18756
+          export SP056_DYNAMODB_LOCAL=http://127.0.0.1:18756
+          timeout 360 python3 -B scripts/native/hpke-installed.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

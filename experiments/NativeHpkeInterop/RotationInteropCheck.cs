@@ -82,9 +82,18 @@ internal static class RotationInteropCheck
             await owner.Rotation.BeginOwnerAsync(owner.Profile,owner.Device,snapshot.Version,victim.Device,owner.Engine.Active!,ct);
             await Command(new{lose="/sync/v1/rotation/begin"});
             try{await owner.Rotation.ResumeOwnerAsync(owner.Profile,owner.Device,owner.Engine,ct);throw new InvalidOperationException("Lost begin reply not observed");}catch(HttpRequestException){}
+            // A second instance retains identity and credentials but has lost its journal.
+            // Only the original participant can subsequently resume this operation.
+            var missing = Client(owner.Profile, owner.Identity, owner.State);
+            if (await missing.Rotation.ResumeOwnerAsync(owner.Profile, owner.Device, missing.Engine, ct) ||
+                missing.Engine.Active is not null || missing.Journal is not null ||
+                !(await missing.Rotation.InspectAsync(owner.Profile, ct)).Rotating)
+                throw new InvalidOperationException("Missing journal bypassed the rotation barrier");
             owner=Restart(owner);
             try{await writer.ReserveAsync(ct);throw new InvalidOperationException("Retired key reserved nonce");}catch(NonceReservationUnavailableException){}
             await owner.Rotation.ResumeOwnerAsync(owner.Profile,owner.Device,owner.Engine,ct);
+            if (!(await owner.Rotation.InspectAsync(owner.Profile, ct)).Rotating || owner.Engine.Active is not null)
+                throw new InvalidOperationException("Missing recipient receipt activated the new epoch");
             await Command(new{lose="/sync/v1/rotation/receipt"});
             try{await survivor.Rotation.CheckDeviceAsync(survivor.Profile,survivor.Device,survivor.Engine,ct);throw new InvalidOperationException("Lost rotation receipt not observed");}catch(HttpRequestException){}
             survivor=Restart(survivor);

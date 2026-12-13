@@ -7,8 +7,8 @@ Local build paths are excluded from the binary and the reported configuration.
 Only the reviewed runtime library, license and supporting evidence belong in
 this directory. Do not include toolchains, private keys or app packages.
 
-Only `win-x64/libcrypto-3-x64.dll` is currently approved by the local artifact
-catalog. OpenSSL 3.5.10, official archive SHA-256
+The catalog pins Windows x64, Android arm64 and Android x64 files to the
+[inventory](../../documents/sync/native-hpke-manifest.json). OpenSSL 3.5.10, official archive SHA-256
 `809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03`.
 Apache-2.0 text accompanies the binary. MSVC 19.51.36260, NASM 3.01,
 Strawberry Perl 5.42.3.1, VC-WIN64A **ASM enabled**, Release `/O2 /MD /GS /sdl
@@ -57,10 +57,11 @@ data and application IDs are not used by the probe. `hpke-device.sh` supplies
 the expected native hash, public vector and peer packet, runs instrumentation,
 and exports the Android packet for Windows verification.
 
-After both ABI/device checks and review, copy only accepted .so/license/provenance
-into their ABI directories, add their exact hashes to the common catalog and
-inventory, and enable matching AndroidNativeLibrary package entries. Those Android
-artifacts/catalog/package entries are **not completed** here: no Linux build
-environment and no working hardware-accelerated AVD were available. Keep the
-Android provider disabled; do not copy a host or diagnostic library as a substitute.
+The Android provenance identifies the Linux build, exact commit and archive.
+Both ELF files passed API 24, ABI, export and hardening checks. MAUI verifies
+both hashes before packaging. Run `python3 scripts/native/check-hpke-apk.py APK`
+to verify the two library entries and license. The instrumented package uses
+the same catalog loader and requires byte equality with its input library.
+The build inventory does not certify target execution. In particular arm64
+execution remains open. See the [technical report](../../SP-056-final-technical-report.md).
 SP-012 independent review remains required for overall security acceptance.
