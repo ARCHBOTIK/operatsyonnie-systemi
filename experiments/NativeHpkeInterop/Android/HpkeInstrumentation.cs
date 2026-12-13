@@ -53,7 +53,13 @@ public sealed class HpkeInstrumentation : Instrumentation
         catch (Exception error)
         {
             // Report code locations only. Never log request bodies, tokens or keys.
-            result.PutString("stream", $"\nFAIL Android HPKE {InstalledChecks.Step} {error.GetType().Name} {error.StackTrace}\n");
+            var detail = error.Message switch
+            {
+                "Credential challenge mismatch." => "challenge",
+                "Credential scope mismatch." => "scope",
+                _ => ""
+            };
+            result.PutString("stream", $"\nFAIL Android HPKE {InstalledChecks.Step} {detail} {error.GetType().Name} {error.StackTrace}\n");
             Finish(Result.Canceled, result);
         }
     }

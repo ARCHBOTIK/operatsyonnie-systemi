@@ -3,6 +3,9 @@ import { fields, invalid, SyncProblem, UUID } from './store.mjs';
 import { prepareEnrollmentRotation } from './enrollment-rotation.mjs';
 
 const denied=()=>new SyncProblem(403,'enrollment_unavailable');
+// Issue inside E's strict client ceilings (60 s and 5 min). A slightly slow
+// device must not see an overlong lifetime. Never extend expiry on verification.
+const issueMarginMs=5_000;
 const hash=value=>createHash('sha256').update(value).digest();
 const id=value=>typeof value==='string'&&UUID.test(value)&&!/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(value);
 function bytes(value,length) {
@@ -230,7 +233,7 @@ export function prepareDeviceEnrollment(db,{origin,owners},pairing,tx,clock,nonc
             throw new SyncProblem(429,'rate_limited');
           const challengeId=randomUUID();
           q('INSERT INTO credential_proofs(id,vault,device,epoch,challenge,expires,token_hash,request) VALUES(?,?,?,?,?,?,?,?)')
-            .run(challengeId,b.vault,b.device,b.epoch,randomBytes(32).toString('base64url'),t+60_000,h,b.requestId);
+            .run(challengeId,b.vault,b.device,b.epoch,randomBytes(32).toString('base64url'),t+60_000-issueMarginMs,h,b.requestId);
           c=q('SELECT * FROM credential_proofs WHERE id=?').get(challengeId);
         }
         return {...b,challengeId:c.id,challenge:c.challenge,expiresAt:c.expires};
@@ -260,7 +263,7 @@ export function prepareDeviceEnrollment(db,{origin,owners},pairing,tx,clock,nonc
           q('UPDATE credential_proofs SET consumed=1,token_expires=? WHERE id=?').run(committed.expires,c.id);
           return {device:b.device,vault:b.vault,epoch:g.epoch,rights:JSON.parse(committed.rights),expiresAt:committed.expires};
         }
-        const expires=t+5*60_000;
+        const expires=t+5*60_000-issueMarginMs;
         q('DELETE FROM device_credentials WHERE expires<=?').run(t);
         if(q('SELECT COUNT(*) AS n FROM device_credentials WHERE vault=? AND device=?').get(b.vault,b.device).n>=8)
           throw new SyncProblem(429,'rate_limited');

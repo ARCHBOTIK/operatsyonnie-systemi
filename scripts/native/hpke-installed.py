@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -15,6 +16,12 @@ def adb(*args):
 
 def phase(name, port=0):
     adb("shell", "am", "force-stop", PACKAGE)
+    before = time.time_ns() // 1_000_000
+    stamp = adb("shell", "date", "+%s%N")
+    after = time.time_ns() // 1_000_000
+    if stamp.isdecimal() and len(stamp) == 19:
+        device = int(stamp) // 1_000_000
+        print(f"{name} host-minus-device clock interval (ms): {before-device} .. {after-device}", flush=True)
     result = adb("shell", "am", "instrument", "-w", "-e", "phase", name,
                  "-e", "port", str(port), f"{PACKAGE}/{PACKAGE}.Runner")
     print(result, flush=True)

@@ -141,6 +141,20 @@ test('scope creation and one-use enrollment consumption roll back in the same pr
     f.a.enrollment.enroll(f.vault,p.idempotency,p.receipt.enrollmentToken,p.body);
   } finally {db.close();}
 });
+test('a clock five seconds behind still sees bounded lifetimes and no expiry grace',t=>{
+  const f=prepare(t),device=f.device;
+  const clientNow=f.options.now()-5_000;
+  const pending=f.credential(device,f.owner.privateKey);
+  assert.ok(pending.body.expiresAt<=clientNow+60_000);
+  const accepted=pending.issue();
+  assert.ok(accepted.expiresAt<=clientNow+300_000);
+  const other=f.credential(device,f.owner.privateKey);
+  f.tick(other.body.expiresAt-f.options.now());
+  assert.throws(other.issue,/enrollment_unavailable/);
+  assert.ok(f.a.verifyDevice(pending.token));
+  f.tick(accepted.expiresAt-f.options.now());
+  assert.equal(f.a.verifyDevice(pending.token),null);
+});
 test('refresh needs a new signed challenge; expiry and revocation immediately deny all bearer reuse',t=>{
   const f=prepare(t),p=f.approved();f.a.enrollment.receipt(p.receipt);
   f.a.enrollment.enroll(f.vault,p.idempotency,p.receipt.enrollmentToken,p.body);
