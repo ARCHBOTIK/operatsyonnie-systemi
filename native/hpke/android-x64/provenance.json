@@ -15,5 +15,6 @@
   "run": "https://github.com/ARCHBOTIK/operatsyonnie-systemi/actions/runs/49047892096",
   "artifactId": 16648491372,
   "archiveSha256": "73a4e7034f53f2d8cd9ed0339dab68af62f9d40d62c79d3a9773f6f3093dbfc4",
-  "acceptance": "API 24 ELF, exports, dependencies, hardening, alignment and provenance verified. Device acceptance tracked separately."
+  "acceptance": "API 24 ELF, Release APK, API 36 x86_64 emulator startup, installed checks and Windows interop passed. Physical device and SP-012 pending.",
+  "acceptanceRun": "https://github.com/ARCHBOTIK/operatsyonnie-systemi/actions/runs/49052174888"
 }

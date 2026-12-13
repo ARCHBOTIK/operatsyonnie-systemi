@@ -15,6 +15,7 @@
   "compiler": "MSVC 19.51.36260 x64",
   "linker": "14.51.36260",
   "configuration": "configuration.txt",
-  "acceptance": "PASS stage 4 ASM Release RFC 9180 Auth, negative cases and shared v2 workflow. Android interop and SP-012 pending.",
-  "noFilenames": true
+  "acceptance": "ASM Release RFC 9180 Auth, rejection tests, Windows MAUI and Android x86_64 bidirectional interop passed. SP-012 pending.",
+  "noFilenames": true,
+  "acceptanceRun": "https://github.com/ARCHBOTIK/operatsyonnie-systemi/actions/runs/49052174888"
 }

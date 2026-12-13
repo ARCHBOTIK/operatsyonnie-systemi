@@ -14,7 +14,7 @@
       "licenseFile": "native/hpke/win-x64/LICENSE-OpenSSL.txt",
       "licenseSha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
       "provenance": "native/hpke/win-x64/provenance.json",
-      "acceptance": "Windows ASM Release native RFC9180 Auth vectors and shared workflow passed; Android interoperability and SP-012 pending"
+      "acceptance": "ASM Release RFC 9180 Auth, rejection tests, Windows MAUI and Android x86_64 bidirectional interop passed. SP-012 pending."
     },
     {
       "runtime": "android-arm64",
@@ -23,7 +23,7 @@
       "licenseFile": "native/hpke/android-arm64/LICENSE-OpenSSL.txt",
       "licenseSha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
       "provenance": "native/hpke/android-arm64/provenance.json",
-      "acceptance": "API 24 ELF, exports, dependencies, hardening, alignment and provenance verified. Device acceptance tracked separately."
+      "acceptance": "API 24 ELF, exports, dependencies, hardening, alignment, provenance and Release APK verified. Arm64 execution and SP-012 pending."
     },
     {
       "runtime": "android-x64",
@@ -32,7 +32,7 @@
       "licenseFile": "native/hpke/android-x64/LICENSE-OpenSSL.txt",
       "licenseSha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
       "provenance": "native/hpke/android-x64/provenance.json",
-      "acceptance": "API 24 ELF, exports, dependencies, hardening, alignment and provenance verified. Device acceptance tracked separately."
+      "acceptance": "API 24 ELF, Release APK, API 36 x86_64 emulator startup, installed checks and Windows interop passed. Physical device and SP-012 pending."
     }
   ]
 }
