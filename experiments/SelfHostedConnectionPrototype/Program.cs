@@ -23,11 +23,11 @@ var ca = new CertificateRequest("CN=Fixture",rootKey,HashAlgorithmName.SHA256);
 ca.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
 ca.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign,true));
 using var root = ca.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
-using var leafKey = ECDsa.Create();
+using var leafKey = LoopbackServerCertificate.CreateLeafKey();
 using var leaf = MakeLeaf(leafKey,root, IPAddress.Loopback);
 using var wrongName = MakeLeaf(leafKey,root, IPAddress.Parse("127.0.0.2"));
-using var selfSigned = new CertificateRequest("CN=127.0.0.1",leafKey,HashAlgorithmName.SHA256)
-    .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
+using var selfSigned = LoopbackServerCertificate.Prepare(new CertificateRequest("CN=127.0.0.1",leafKey,HashAlgorithmName.SHA256)
+    .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1)));
 
 using var valid = new Fixture(leaf);
 using var untrusted = new Fixture(selfSigned);
@@ -103,7 +103,7 @@ static X509Certificate2 MakeLeaf(ECDsa key, X509Certificate2 ca, IPAddress ip)
     req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
     req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") },true));
     using var copy = req.Create(ca,DateTimeOffset.UtcNow.AddHours(-1),DateTimeOffset.UtcNow.AddHours(1),RandomNumberGenerator.GetBytes(16));
-    return copy.CopyWithPrivateKey(key);
+    return LoopbackServerCertificate.Prepare(copy.CopyWithPrivateKey(key));
 }
 static void Check(bool ok,string name)
 {

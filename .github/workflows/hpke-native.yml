@@ -68,7 +68,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   windows:
-    if: github.ref == 'refs/heads/acceptance/securepassword-platform-2026-12-04' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[sp056-ci]'))
+    if: github.ref == 'refs/heads/acceptance/securepassword-platform-2026-12-04' && (github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[sp056-ci]') && !contains(github.event.head_commit.message, '[packaged-only]')))
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -166,7 +166,17 @@ jobs:
         with:
           name: hpke-shipped-peer
           path: artifacts/peer
+      - name: Use catalog files for a device-only retest
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[packaged-only]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'system-images;android-36;google_apis;x86_64' 'emulator'
+          mkdir -p artifacts/android-native/x86_64
+          cp native/hpke/android-x64/libsecurepassword_hpke.so artifacts/android-native/x86_64/
+          python3 scripts/verify-supply-chain.py --out artifacts/catalog
       - name: Build both NDK r27c ABIs
+        if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[packaged-only]')
         shell: bash
         run: |
           set -euo pipefail
@@ -235,7 +245,7 @@ jobs:
           for n in $(seq 1 90); do test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 && break; sleep 2; done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           apk=$(find SecurePassword/SecurePassword/bin/Debug/net10.0-android -name '*Signed.apk' | head -n1)
-          timeout 240 bash scripts/native/hpke-device.sh "$apk" artifacts/android-native/x86_64/libsecurepassword_hpke.so artifacts/peer/windows.bin artifacts/android.bin
+          timeout 240 bash -x scripts/native/hpke-device.sh "$apk" artifacts/android-native/x86_64/libsecurepassword_hpke.so artifacts/peer/windows.bin artifacts/android.bin
           (cd artifacts/dynamodb && exec java -Djava.library.path=DynamoDBLocal_lib -jar DynamoDBLocal.jar -inMemory -sharedDb -disableTelemetry -port 18756) > artifacts/dynamodb.log 2>&1 &
           database_pid=$!
           for n in $(seq 1 40); do nc -z 127.0.0.1 18756 && break; sleep 1; done
@@ -243,6 +253,17 @@ jobs:
           nc -z 127.0.0.1 18756
           export SP056_DYNAMODB_LOCAL=http://127.0.0.1:18756
           timeout 360 python3 -B scripts/native/hpke-installed.py
+          dotnet build SecurePassword/SecurePassword/SecurePassword.csproj -c Release -f net10.0-android -p:TargetFrameworks=net10.0-android -p:AndroidPackageFormats=apk -p:AndroidKeyStore=false -p:RunAOTCompilation=false -p:ApplicationId=com.hillariot.vaultpass.preview -p:EnableSourceControlManagerQueries=false
+          release=SecurePassword/SecurePassword/bin/Release/net10.0-android/com.hillariot.vaultpass.preview-Signed.apk
+          python3 scripts/native/check-hpke-apk.py "$release"
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n1)
+          activity=$("$aapt" dump badging "$release" | sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p")
+          [[ "$activity" =~ ^[[:alnum:]_.]+$ ]]
+          adb install --no-incremental -t "$release"
+          adb shell am start -W -n "com.hillariot.vaultpass.preview/$activity" | tee artifacts/startup.log
+          grep -F 'Status: ok' artifacts/startup.log
+          sleep 5
+          adb shell pidof com.hillariot.vaultpass.preview
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

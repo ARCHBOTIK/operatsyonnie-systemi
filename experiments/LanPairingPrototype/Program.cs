@@ -17,8 +17,8 @@ var rootRequest = new CertificateRequest("CN=Local fixture root",rootKey,HashAlg
 rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
 rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign,true));
 using var root = rootRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
-using var leafKey = ECDsa.Create();
-using var otherKey = ECDsa.Create();
+using var leafKey = LoopbackServerCertificate.CreateLeafKey();
+using var otherKey = LoopbackServerCertificate.CreateLeafKey();
 using var leaf = Certificate(leafKey,root);
 using var other = Certificate(otherKey,root);
 byte[] pin = LanPairing.Fingerprint(leaf);
@@ -43,7 +43,7 @@ static X509Certificate2 Certificate(ECDsa key,X509Certificate2 root)
     req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature,true));
     req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") },true));
     using var signed = req.Create(root,DateTimeOffset.UtcNow.AddHours(-1),DateTimeOffset.UtcNow.AddHours(1),RandomNumberGenerator.GetBytes(16));
-    return signed.CopyWithPrivateKey(key);
+    return LoopbackServerCertificate.Prepare(signed.CopyWithPrivateKey(key));
 }
 
 static async Task<bool> Handshake(X509Certificate2 root,X509Certificate2 leaf,byte[] approvedPin,string expectedHost)

@@ -252,6 +252,44 @@ test('owner rotation exact recipients, receipt barrier, activation retry and res
   assert.equal(await f.a.verifyCurrentDevice(f.ownerToken),null); // independent authority rejects it
   assert.equal(await f.a.verifyCurrentDevice(receiver.token),null);
 });
+test('a month offline preserves the receipt barrier and only the unconfirmed packet may be renewed',async t=>{
+  const f=prepare(t,'shared',rotationAuthority()),p=f.approved();
+  f.a.enrollment.receipt(p.receipt);
+  f.a.enrollment.enroll(f.vault,p.idempotency,p.receipt.enrollmentToken,p.body);
+  const vault=f.vault,operation=randomUUID(),editor=p.body.deviceId;
+  const rotation=()=>f.a.enrollment.rotation;
+  const plan=await rotation().begin({vault,operation,version:2,revoke:null,keyId:'4'.repeat(64),budget:64},f.ownerToken);
+  function envelope(device,key) {
+    const secret=randomBytes(32);
+    const packet={device,requestId:randomUUID(),challenge:randomBytes(32).toString('base64url'),
+      expiresAt:f.options.now()+300_000,packet:randomBytes(112).toString('base64url'),
+      commitment:digest(secret).toString('base64url')};
+    const receipt={origin,vault,requestId:packet.requestId,epoch:2,secret:secret.toString('base64url'),
+      enrollmentToken:randomBytes(32).toString('base64url')};
+    receipt.signature=signature(key,enrollmentReceiptTranscript(receipt));
+    return {packet,receipt};
+  }
+  const owner=envelope(f.device,f.owner.privateKey),old=envelope(editor,f.receiver.privateKey);
+  const publish=(a,b,token)=>rotation().publish({vault,operation,
+    packets:plan.recipients.map(r=>r.device===f.device?a.packet:b.packet)},token);
+  publish(owner,old,f.ownerToken);
+  rotation().receipt(owner.receipt);
+  f.tick(30*24*60*60*1000);
+  f.reopen();
+  const fresh=f.credential(f.device,f.owner.privateKey);
+  fresh.issue();
+  assert.equal(await f.a.verifyCurrentDevice(fresh.token),null);
+  assert.equal(rotation().inspect({vault},fresh.token).rotating,true);
+  await assert.rejects(rotation().activate({vault,operation},fresh.token));
+  assert.throws(()=>rotation().receipt(old.receipt));
+  const replacement=envelope(editor,f.receiver.privateKey);
+  assert.throws(()=>publish(envelope(f.device,f.owner.privateKey),replacement,fresh.token));
+  publish(owner,replacement,fresh.token);
+  assert.throws(()=>rotation().receipt(old.receipt));
+  await assert.rejects(rotation().activate({vault,operation},fresh.token));
+  rotation().receipt(replacement.receipt);
+  assert.equal((await rotation().activate({vault,operation},fresh.token)).phase,'active');
+});
 test('lost devices reply recovers only its existing receipt during the rotation fence',async t=>{
   const nonce=rotationAuthority(),f=prepare(t,'shared',nonce),p=f.approved();
   f.a.enrollment.receipt(p.receipt);
