@@ -187,14 +187,27 @@ jobs:
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name sp056-hpke --package 'system-images;android-36;google_apis;x86_64'
-          test -r /dev/kvm && test -w /dev/kvm || { echo 'No usable KVM acceleration'; exit 1; }
-          emulator -avd sp056-hpke -no-window -no-audio -no-snapshot -gpu swiftshader_indirect > artifacts/emulator.log 2>&1 &
-          trap 'adb emu kill || true' EXIT
+          # Access the existing device only on this disposable hosted runner.
+          # No driver installation, persistent rules or world-writable device.
+          test "${{ runner.environment }}" = github-hosted && test -c /dev/kvm || { echo 'Hosted KVM device unavailable'; exit 1; }
+          original_owner=$(stat -c %u /dev/kvm)
+          changed=false
+          cleanup() {
+            adb emu kill || true
+            if $changed; then sudo chown "$original_owner" /dev/kvm; fi
+          }
+          trap cleanup EXIT
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo chown "$(id -u)" /dev/kvm
+            changed=true
+          fi
+          emulator -accel-check
+          emulator -avd sp056-hpke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader > artifacts/emulator.log 2>&1 &
           timeout 150 adb wait-for-device
           for n in $(seq 1 90); do test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 && break; sleep 2; done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           apk=$(find SecurePassword/SecurePassword/bin/Debug/net10.0-android -name '*Signed.apk' | head -n1)
-          bash scripts/native/hpke-device.sh "$apk" artifacts/android-native/x86_64/libsecurepassword_hpke.so artifacts/peer/windows.bin artifacts/android.bin
+          timeout 240 bash scripts/native/hpke-device.sh "$apk" artifacts/android-native/x86_64/libsecurepassword_hpke.so artifacts/peer/windows.bin artifacts/android.bin
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
