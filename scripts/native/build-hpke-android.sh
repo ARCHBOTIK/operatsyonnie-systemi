@@ -27,7 +27,7 @@ for spec in android-arm64:arm64-v8a android-x86_64:x86_64; do
     # 15-android.conf reads the API selector from CPPFLAGS as well.
     perl Configure "$target" --release no-shared no-module no-engine no-autoload-config no-apps no-tests no-docs no-filenames \
       'CPPFLAGS=-D__ANDROID_API__=24' \
-      'CFLAGS=-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffile-prefix-map='"$output"'=/build' \
+      'CFLAGS=-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2' \
       'LDFLAGS=-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384'
     make -j"${JOBS:-2}" build_generated
     make -j"${JOBS:-2}" libcrypto.a
@@ -40,6 +40,11 @@ for spec in android-arm64:arm64-v8a android-x86_64:x86_64; do
     perl configdata.pm --dump > ../configuration.txt
     llvm-strip --strip-unneeded ../libsecurepassword_hpke.so
     cd ..
+    # OpenSSL embeds its CFLAGS verbatim, even with no-filenames.
+    if LC_ALL=C grep -aFq -e "$output" -e "$ndk" -e '/home/runner/' libsecurepassword_hpke.so; then
+      echo 'Unexpected build path in Android runtime' >&2
+      exit 1
+    fi
     llvm-readelf -h -d -l -W libsecurepassword_hpke.so > elf.txt
     llvm-nm --dynamic --defined-only --format=posix libsecurepassword_hpke.so | awk '{print $1}' | LC_ALL=C sort > exports.txt
     sha256sum libsecurepassword_hpke.so > SHA256SUMS
