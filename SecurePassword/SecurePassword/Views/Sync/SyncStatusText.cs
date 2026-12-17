@@ -14,8 +14,10 @@ internal sealed record SyncStatusText(string Headline, string NextStep, string? 
         var s = snapshot;
         var (headline, next, code, retry) = (s.Phase, s.Reason) switch
         {
+            (Phase.Conflict, "oversized") => ("Нужен выбор версии", "Разберите конфликт. Слишком большие записи сохранены только на устройстве.", "CONFLICT", false),
             (Phase.Conflict, _) => ("Нужен выбор версии", "Откройте конфликт и сравните версии.", "CONFLICT", false),
             (Phase.Blocked, "rotation") => ("Смена ключа", "Проверьте ротацию в подключении устройств. Очередь прежней эпохи сохранена.", "ROTATION", false),
+            (Phase.Blocked, "journal") => ("Нужна сверка журнала", "Проверьте сохранность журнала и привязку с владельцем.", "JOURNAL", false),
             (Phase.Blocked, "nonce") => ("Резервирование остановлено", "Проверьте службу nonce. При неопределённом результате нужна новая эпоха.", "NONCE", false),
             (Phase.Blocked, "denied") => ("Устройству отказано в доступе", "Возможны отзыв устройства или смена ключа. Проверьте доступ у владельца.", "DENIED", false),
             (Phase.Blocked, "policy") => ("Обмен приостановлен", "Проверьте доступность разрешённой сети и режим энергосбережения.", "POLICY", false),
@@ -29,6 +31,8 @@ internal sealed record SyncStatusText(string Headline, string NextStep, string? 
             (Phase.Degraded, _) => ("Синхронизация прервана", "Проверьте подключение и повторите.", "UNAVAILABLE", true),
             (Phase.Connecting, _) => ("Подключаемся", "Ждём ответ сервера.", null, false),
             (Phase.Syncing, _) => ("Синхронизация идёт", "Проверяем и сохраняем подтверждённые изменения.", null, false),
+            (Phase.Queued, "oversized") => ("Есть слишком большие записи", "Сократите их для отправки. Входящие версии таких записей доступны отдельно только для чтения.", "SIZE", true),
+            (Phase.Queued, "viewer") => ("Только чтение", "Полученные записи защищены от правок. Локальные изменения остаются на устройстве. Конфликты разрешает редактор.", "VIEWER", true),
             (Phase.Queued, _) => ("Изменения в очереди", "Можно синхронизировать вручную.", null, true),
             (Phase.Completed, _) when s.LastSuccess.HasValue => ("Синхронизация завершена", "Изменения подтверждены.", null, false),
             _ => ("Нет активной синхронизации", "Можно проверить наличие новых изменений.", null, true)

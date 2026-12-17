@@ -51,6 +51,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
 
     // Navigation and orchestration callbacks
     public Func<Task>? ItemSavedAction { get; set; }
+    internal Func<Task>? OversizedAction { get; set; }
     public Func<Task>? CloseAction { get; set; }
     public Func<Task>? RequestLockAction { get; set; }
 
@@ -387,20 +388,16 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
 
         try
         {
-            await Task.Run(() =>
+            var oversized = await Task.Run(() =>
             {
-                switch (SelectedType)
+                IHasID saved = SelectedType switch
                 {
-                    case VaultItemType.Password:
-                        SavePassword(due);
-                        break;
-                    case VaultItemType.Card:
-                        SaveCard(due);
-                        break;
-                    case VaultItemType.Note:
-                        SaveNote(due);
-                        break;
-                }
+                    VaultItemType.Password => SavePassword(due),
+                    VaultItemType.Card => SaveCard(due),
+                    VaultItemType.Note => SaveNote(due),
+                    _ => throw new InvalidOperationException()
+                };
+                return Views.Sync.VaultSync.ExceedsLimit(saved);
             });
 
             if (!_vaultSession.IsAuthenticated)
@@ -410,6 +407,8 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
             }
 
             ClearSensitiveData();
+            if (oversized && OversizedAction is not null)
+                await OversizedAction.Invoke();
             if (ItemSavedAction is not null)
                 await ItemSavedAction.Invoke();
         }
@@ -483,7 +482,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
         }
     }
 
-    private void SavePassword(SecretDue due)
+    private PasswordEntry SavePassword(SecretDue due)
     {
         string normalizedTitle = PasswordTitle.Trim();
         string normalizedLogin = Login.Trim();
@@ -507,6 +506,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 UpdatedAt = DateTime.UtcNow
             };
             _passwordRepo.UpdateAndSave(entry, _displayedRevision);
+            return entry;
         }
         else
         {
@@ -524,10 +524,11 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 UpdatedAt = DateTime.UtcNow
             };
             _passwordRepo.AddAndSave(entry);
+            return entry;
         }
     }
 
-    private void SaveCard(SecretDue due)
+    private CardEntry SaveCard(SecretDue due)
     {
         string normalizedTitle = CardTitle.Trim();
         string rawDigits = new(CardNumber.Where(char.IsDigit).ToArray());
@@ -554,6 +555,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 UpdatedAt = DateTime.UtcNow
             };
             _cardRepo.UpdateAndSave(entry, _displayedRevision);
+            return entry;
         }
         else
         {
@@ -573,10 +575,11 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 UpdatedAt = DateTime.UtcNow
             };
             _cardRepo.AddAndSave(entry);
+            return entry;
         }
     }
 
-    private void SaveNote(SecretDue due)
+    private NoteEntry SaveNote(SecretDue due)
     {
         string normalizedTitle = string.IsNullOrWhiteSpace(NoteTitle)
             ? "Новая заметка"
@@ -596,6 +599,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 UpdatedAt = DateTime.UtcNow
             };
             _noteRepo.UpdateAndSave(entry, _displayedRevision);
+            return entry;
         }
         else
         {
@@ -611,6 +615,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 UpdatedAt = DateTime.UtcNow
             };
             _noteRepo.AddAndSave(entry);
+            return entry;
         }
     }
 

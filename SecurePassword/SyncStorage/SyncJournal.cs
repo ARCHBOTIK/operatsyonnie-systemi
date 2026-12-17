@@ -28,12 +28,19 @@ public sealed class SyncJournal
     private const int MaxEnvelopeCharacters = 349526;
     private const int MaxBatchItems = 100;
     private readonly string connectionString;
+    private readonly Guid? instance;
     private readonly (string Origin, string Vault, string Device) scope;
     public SyncScope Scope { get; }
     internal Action? BeforeCommit { private get; init; }
 
     public SyncJournal(string databasePath, Uri origin, Guid vault, Guid device)
+        : this(databasePath, origin, vault, device, null, create: true) { }
+
+    internal SyncJournal(string databasePath, Uri origin, Guid vault, Guid device, Guid? instance,
+        bool create = false, bool upgrade = false, Action? guard = null)
     {
+        this.instance = instance;
+        BeforeCommit = guard;
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         ArgumentNullException.ThrowIfNull(origin);
         if (!Path.IsPathFullyQualified(databasePath) || !origin.IsAbsoluteUri ||
@@ -48,7 +55,7 @@ public sealed class SyncJournal
         connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
+            Mode = create ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
             Pooling = false,
             ForeignKeys = true,
         }.ToString();
@@ -59,6 +66,7 @@ public sealed class SyncJournal
         long version = (long)schemaVersion.ExecuteScalar()!;
         if (version == 0)
         {
+            if (!create) throw new InvalidDataException("Missing active journal.");
             using var unknown = Command(transaction,
                 "SELECT 1 FROM sqlite_schema LIMIT 1");
             if (unknown.ExecuteScalar() is not null)
@@ -70,12 +78,18 @@ public sealed class SyncJournal
         else if (version != 1)
             throw new InvalidDataException("Unsupported sync journal version.");
 
+        if (instance is Guid id && (version == 0 || upgrade))
+        {
+            Execute(transaction, "CREATE TABLE IF NOT EXISTS journal_instance (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)");
+            Execute(transaction, "INSERT OR IGNORE INTO journal_instance VALUES (1,$id)", ("$id", Id(id)));
+        }
         VerifyScope(transaction);
         Execute(transaction, """
             CREATE TABLE IF NOT EXISTS applied_pages (singleton INTEGER PRIMARY KEY, number INTEGER NOT NULL);
             INSERT OR IGNORE INTO applied_pages VALUES(1,0);
             CREATE UNIQUE INDEX IF NOT EXISTS revision_operations ON revisions(json_extract(CAST(body AS TEXT),'$.operationId'));
             """);
+        guard?.Invoke();
         transaction.Commit();
     }
 
@@ -92,13 +106,17 @@ public sealed class SyncJournal
 
     // Offline edits can still refer to the displayed parent when a pull has
     // already committed a competing child. Never rebase them onto unseen heads.
-    internal void CommitLocal(SyncRevision revision, bool concurrentEdit)
+    internal void CommitLocal(SyncRevision revision, bool concurrentEdit, Guid[]? reviewedHeads = null)
     {
         Validate(revision);
         Write(transaction =>
         {
             var expected = ReadHeads(transaction, revision.RecordId).Select(head => head.RevisionId).Order();
-            if ((!concurrentEdit || revision.ParentRevisions.Length != 1) && !expected.SequenceEqual(revision.ParentRevisions.Order()))
+            if (reviewedHeads is not null && (concurrentEdit || revision.ParentRevisions.Length < 2 ||
+                revision.ParentRevisions.Except(reviewedHeads).Any()))
+                throw new InvalidDataException();
+            if ((!concurrentEdit || revision.ParentRevisions.Length != 1) &&
+                !expected.SequenceEqual((reviewedHeads ?? revision.ParentRevisions).Order()))
                 throw new InvalidOperationException("The record changed after its heads were read.");
 
             var body = JsonSerializer.SerializeToUtf8Bytes(revision, SyncStorageJson.Default.SyncRevision);
@@ -305,6 +323,13 @@ public sealed class SyncJournal
             ("$origin", scope.Origin), ("$vault", scope.Vault), ("$device", scope.Device));
         if (identity.ExecuteScalar() is null)
             throw new InvalidDataException("This journal belongs to a different sync scope.");
+        if (instance is Guid id)
+        {
+            using var table = Command(transaction, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='journal_instance'");
+            if (table.ExecuteScalar() is null) throw new InvalidDataException("Missing journal identity.");
+            using var marker = Command(transaction, "SELECT id FROM journal_instance WHERE singleton=1");
+            if (marker.ExecuteScalar() as string != Id(id)) throw new InvalidDataException("Journal instance changed.");
+        }
     }
 
     private static void InsertRevision(SqliteTransaction transaction, SyncRevision revision, byte[] body)

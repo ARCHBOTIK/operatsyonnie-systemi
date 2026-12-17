@@ -11,6 +11,9 @@ public partial class ItemEditPage : ContentPage
         InitializeComponent();
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         BindingContext = _viewModel;
+        _viewModel.OversizedAction = () => DisplayAlertAsync("Запись сохранена на устройстве",
+            "Размер записи с учётом полей и кодирования превышает лимит синхронизации. Сократите запись для отправки.",
+            "Понятно");
 
         _viewModel.CloseAction = async () =>
         {

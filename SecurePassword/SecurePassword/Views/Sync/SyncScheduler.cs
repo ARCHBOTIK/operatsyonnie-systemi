@@ -180,11 +180,14 @@ internal sealed class SyncScheduler : ISyncStatusSource, IConflictReviewSource, 
             Guard();
             result = await run(Guard, () => { Guard(); state.Connected(ticket); Changed?.Invoke(); }, plan, ct);
             Guard();
-            outcome = result.Review is not null ? Outcome.Conflict : result.Pending == 0 ? Outcome.Accepted : Outcome.Cancelled;
+            detail = result.Viewer ? "viewer" : result.Oversized > 0 ? "oversized" : null;
+            outcome = !result.Viewer && result.Review is not null ? Outcome.Conflict :
+                detail is not null ? Outcome.Partial : result.Pending == 0 ? Outcome.Accepted : Outcome.Cancelled;
         }
         catch (OperationCanceledException) { outcome = ct.IsCancellationRequested ? Outcome.Cancelled : Outcome.TimedOut; }
         catch (NonceReservationUnavailableException) { detail = "nonce"; }
         catch (EpochChangedException) { detail = "rotation"; }
+        catch (JournalRecoveryException) { detail = "journal"; }
         catch (UnauthorizedAccessException) { outcome = Outcome.Unauthorized; }
         catch (HttpRequestException e) when (e.HttpRequestError == HttpRequestError.SecureConnectionError)
         { outcome = Outcome.TlsFailure; }
@@ -220,12 +223,13 @@ internal sealed class SyncScheduler : ISyncStatusSource, IConflictReviewSource, 
                 try
                 {
                     var total = pending();
-                    if (result is not null) review = result.Review;
-                    reviewed = result is not null && outcome == Outcome.Conflict && plan is not null;
+                    if (result is not null) review = result.Viewer ? null : result.Review;
+                    reviewed = result is not null && outcome is Outcome.Conflict or Outcome.Partial && plan is not null;
                     if (outcome == Outcome.Accepted && (before != edits || total != 0)) outcome = Outcome.Cancelled;
                     var sent = result?.Confirmed ?? 0;
-                    state.ObservePending(total + (outcome == Outcome.Accepted ? sent : 0));
-                    success = state.Finish(ticket, outcome, sent, result?.Applied, outcome == Outcome.Accepted, detail)
+                    bool applied = outcome is Outcome.Accepted or Outcome.Partial;
+                    state.ObservePending(total + (applied ? sent : 0));
+                    success = state.Finish(ticket, outcome, sent, result?.Applied, applied, detail)
                         && state.Current.Phase == Phase.Completed;
                     int failures = outcome is Outcome.ServerFailure or Outcome.TimedOut ? policy.Failures + 1 : 0;
                     if (failures > 0)

@@ -1,7 +1,7 @@
 namespace SecurePassword.SyncPrototype;
 
 internal enum Phase { Idle, Queued, Connecting, Syncing, Conflict, Degraded, Unauthorized, Blocked, Completed }
-internal enum Outcome { Accepted, Conflict, Offline, TimedOut, Unauthorized, Blocked, Cancelled, TlsFailure, ServerFailure }
+internal enum Outcome { Accepted, Conflict, Offline, TimedOut, Unauthorized, Blocked, Cancelled, TlsFailure, ServerFailure, Partial }
 
 internal sealed record Snapshot(Phase Phase, int Pending, int Confirmed, long AppliedCursor, bool WorkerActive, string? Reason, DateTimeOffset? LastSuccess = null);
 
@@ -93,7 +93,7 @@ internal sealed class SyncState(TimeProvider? timeProvider = null)
             _value = _value with { WorkerActive = false };
             if (!_canPublish) return false;
             _canPublish = false;
-            if (outcome == Outcome.Accepted)
+            if (outcome is Outcome.Accepted or Outcome.Partial)
             {
                 if (_value.Phase != Phase.Syncing || !reconciled || appliedCursor is null
                     || appliedCursor < _value.AppliedCursor || confirmed > _value.Pending)
@@ -103,6 +103,11 @@ internal sealed class SyncState(TimeProvider? timeProvider = null)
                     return false;
                 }
                 int remaining = _value.Pending - confirmed;
+                if (outcome == Outcome.Partial)
+                {
+                    _value = new(Phase.Queued, remaining, confirmed, appliedCursor.Value, false, detail, _value.LastSuccess);
+                    return true;
+                }
                 _value = new(remaining == 0 ? Phase.Completed : Phase.Queued,
                     remaining, confirmed, appliedCursor.Value, false, null, _clock.GetUtcNow());
                 return true;

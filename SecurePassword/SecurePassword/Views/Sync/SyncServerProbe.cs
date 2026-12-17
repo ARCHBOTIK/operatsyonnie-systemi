@@ -66,7 +66,7 @@ internal sealed class SyncServerProbe(HttpClient client)
         {
             return new(ServerProbeStatus.TlsRejected);
         }
-        catch (Exception exception) when (exception is HttpRequestException or IOException)
+        catch (Exception exception) when (exception is IOException or HttpRequestException { StatusCode: not HttpStatusCode.TooManyRequests })
         {
             return new(ServerProbeStatus.Unavailable);
         }
@@ -75,6 +75,14 @@ internal sealed class SyncServerProbe(HttpClient client)
     private async Task<JsonDocument?> ReadJsonAsync(Uri url, CancellationToken cancellationToken)
     {
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            try { await HttpSyncChannel.RequireSuccessAsync(response, cancellationToken); }
+            catch (HttpRequestException e) when (e.Data["RetryAfter"] is null)
+            {
+                throw new InvalidDataException("Unverified rate limit.", e);
+            }
+        }
         return await ReadBoundedJsonAsync(response, cancellationToken);
     }
 

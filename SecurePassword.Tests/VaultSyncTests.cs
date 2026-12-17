@@ -77,15 +77,16 @@ public sealed class VaultSyncTests : IDisposable
             Notes.UpdateAndSave(new() { Id = n.Id, Content = text }, n.Sync!.Revision);
         }
 
-        internal async Task<VaultSyncResult> Sync(ReviewPlan? plan = null, uint epoch = 1)
+        internal int? StopBeforeReservation;
+        internal async Task<VaultSyncResult> Sync(ReviewPlan? plan = null, uint epoch = 1, bool viewer = false)
         {
             using var active = new ActiveSyncEpoch(key, epoch, () => 1, 1);
-            return await new VaultSync(Journal, this, Vault, active, Reserve, active.RequireCurrent).RunAsync(default, plan);
+            return await new VaultSync(Journal, this, Vault, active, viewer ? null : Reserve, active.RequireCurrent).RunAsync(default, plan);
         }
 
         private Task<byte[]> Reserve(CancellationToken ct)
         {
-            if (Offline) throw new NonceReservationUnavailableException();
+            if (Offline || StopBeforeReservation == Reservations + 1) throw new NonceReservationUnavailableException();
             byte[] nonce = new byte[12];
             BinaryPrimitives.WriteUInt32BigEndian(nonce, slot);
             BinaryPrimitives.WriteUInt64BigEndian(nonce.AsSpan(4), (ulong)++Reservations);
@@ -439,6 +440,295 @@ public sealed class VaultSyncTests : IDisposable
         b.Cursor = 0;
         await b.Sync();
         Assert.Equal(101, b.Notes.getAll().Count());
+        Assert.Empty(b.Pushes);
+    }
+
+    // Independent wire fixture, including revisions produced before SP-057.1.
+    private SyncRevision Incoming(Guid record, Guid[] parents, string? content)
+    {
+        var op = Guid.NewGuid();
+        var rev = Guid.NewGuid();
+        byte[] nonce = new byte[12];
+        BinaryPrimitives.WriteUInt32BigEndian(nonce, 200);
+        BinaryPrimitives.WriteUInt64BigEndian(nonce.AsSpan(4), (ulong)server.Count + 1);
+        var data = new VaultEvent("note", content is null ? "delete" : parents.Length == 1 ? "update" : "resolve",
+            parents, content is null ? null : new("test", [content], DateTime.UtcNow, DateTime.UtcNow, null, null), op);
+        var box = global::SyncPrototype.SyncEnvelope.Encrypt(key, new(a.Scope.Vault, record, rev, 1),
+            JsonSerializer.SerializeToUtf8Bytes(data, VaultEventJson.Default.VaultEvent), nonce);
+        return new(op, record, rev, parents, 1, Base64Url.EncodeToString((byte[])[1, .. nonce, .. box.Tag, .. box.Ciphertext]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RemediationMergedDeletesSurviveReplayAndLostAck(bool alreadySent)
+    {
+        a.Note("start");
+        await a.Sync();
+        await b.Sync();
+        foreach (var client in new[] { a, b })
+        {
+            var n = client.Notes.getAll().Single();
+            client.Notes.RemoveAndSave(n.Id, n.Sync!.Revision);
+        }
+        await a.Sync();
+        var review = (await b.Sync()).Review!;
+        var parents = review.Heads.ToArray();
+        if (alreadySent) server.Add(Incoming(review.Record, parents, null));
+        b.Restart();
+        b.LoseAck = true;
+        await Assert.ThrowsAsync<TimeoutException>(() => b.Sync(alreadySent ? null :
+            ConflictReview.Make(review, ReviewAction.KeepVersion, parents[1])));
+        Assert.Equal(4, server.Count);
+        a.Note("next");
+        foreach (var client in new[] { a, b, new Client(root.FullName, a.Scope.Vault, 3, key, server) })
+        {
+            client.Restart();
+            await client.Sync();
+            client.Cursor = 0;
+            await client.Sync();
+            Assert.Equal(5, client.Cursor);
+            Assert.Equal("next", Assert.Single(client.Notes.getAll()).Content);
+            Assert.Equal(parents.Order(), Assert.Single(client.Journal.ReadHeads(review.Record)).ParentRevisions.Order());
+            Assert.All(parents, id => Assert.NotNull(client.Journal.Find(id)));
+        }
+        server.Add(Incoming(review.Record, parents, "forbidden"));
+        b.Restart();
+        await Assert.ThrowsAsync<InvalidDataException>(() => b.Sync());
+        Assert.Equal(5, b.Cursor);
+        Assert.True(b.Notes.Tracked().Single(x => x.Sync!.Record == review.Record).Sync!.Deleted);
+    }
+
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(9, false)]
+    [InlineData(17, true)]
+    public async Task RemediationAllReviewedParentsRemainReachable(int count, bool interrupt)
+    {
+        a.Note("start");
+        await a.Sync();
+        var original = server.Single();
+        for (int i = 0; i < count; ++i)
+            server.Add(Incoming(original.RecordId, [original.RevisionId], i % 3 == 0 ? null : $"v{i}"));
+        var snapshot = (await b.Sync()).Review!;
+        var plan = ConflictReview.Make(snapshot, ReviewAction.KeepVersion, server[2].RevisionId);
+        if (interrupt)
+        {
+            b.StopBeforeReservation = 2;
+            await Assert.ThrowsAsync<NonceReservationUnavailableException>(() => b.Sync(plan));
+            b.Restart();
+            Assert.Equal(count - 7, b.Journal.ReadHeads(original.RecordId).Count);
+            b.StopBeforeReservation = null;
+            server.Add(Incoming(original.RecordId, [original.RevisionId], "late"));
+            var fresh = (await b.Sync()).Review!;
+            Assert.Equal(count - 6, fresh.Heads.Count);
+            await Assert.ThrowsAsync<InvalidDataException>(() => b.Sync(plan));
+            plan = ConflictReview.Make(fresh, ReviewAction.KeepVersion, fresh.Versions.Single(x => x.Source == VersionSource.ThisDevice).Revision);
+        }
+        await b.Sync(plan);
+        b.Restart();
+        await b.Sync();
+        await a.Sync();
+        Assert.Equal("v1", Assert.Single(a.Notes.getAll()).Content);
+        var head = Assert.Single(a.Journal.AllHeads());
+        Assert.Equal(head.RevisionId, Assert.Single(b.Journal.AllHeads()).RevisionId);
+        HashSet<Guid> visited = [];
+        void Visit(Guid id)
+        {
+            if (!visited.Add(id)) return;
+            var revision = a.Journal.Find(id)!;
+            Assert.InRange(revision.ParentRevisions.Length, 0, 8);
+            foreach (var parent in revision.ParentRevisions) Visit(parent);
+        }
+        Visit(head.RevisionId);
+        Assert.True(visited.SetEquals(server.Select(x => x.RevisionId)));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task RemediationSizeBoundaryPreservesOtherTraffic(int delta)
+    {
+        a.Note("remote");
+        await a.Sync();
+        var n = new NoteEntry { Id = 1, Content = "ы🗝\"\n" };
+        b.Notes.AddAndSave(n);
+        var data = new VaultEvent("note", "create", [], VaultProjection.Value(n), Guid.NewGuid());
+        int size = JsonSerializer.SerializeToUtf8Bytes(data, VaultEventJson.Default.VaultEvent).Length;
+        n.Content += new string('x', global::SyncPrototype.SyncEnvelope.MaxPlaintext + delta - size);
+        b.Notes.Save();
+        b.Note("short");
+        b.Restart();
+        var result = await b.Sync();
+        Assert.Equal(delta > 0 ? 1 : 0, result.Pending);
+        Assert.Equal(result.Pending, result.Oversized);
+        Assert.Equal(delta > 0, VaultSync.ExceedsLimit(b.Notes.GetItemById(1)!));
+        Assert.Equal(delta > 0 ? 1 : 2, b.Reservations);
+        b.Restart();
+        await b.Sync();
+        Assert.Equal(n.Content, b.Notes.GetItemById(1)!.Content);
+        Assert.Contains(b.Notes.getAll(), x => x.Content == "remote");
+        if (delta > 0)
+        {
+            Assert.Equal(1, b.Vault.Dirty);
+            b.Notes.UpdateAndSave(new() { Id = 1, Content = "shortened" }, n.Sync!.Revision);
+            b.Restart();
+            await b.Sync();
+            await b.Sync();
+        }
+        Assert.Equal(2, b.Reservations);
+        Assert.Equal(3, server.Count);
+        Assert.Single(server, x => x.RecordId == n.Sync!.Record);
+    }
+
+    [Fact]
+    public async Task RemediationViewerReadsWithoutUploadingLocalEdits()
+    {
+        b.Note("before");
+        a.Note("remote");
+        await a.Sync();
+        b.Restart();
+        await b.Sync(viewer: true);
+        b.Note("after");
+        a.Change("updated");
+        await a.Sync();
+        b.Restart();
+        await b.Sync(viewer: true);
+        Assert.Contains(b.Notes.getAll(), x => x.Content == "updated");
+        var n = a.Notes.getAll().Single();
+        a.Notes.RemoveAndSave(n.Id, n.Sync!.Revision);
+        await a.Sync();
+        b.Restart();
+        await b.Sync(viewer: true);
+        Assert.Equal(["after", "before"], b.Notes.getAll().Select(x => x.Content).Order());
+        Assert.Equal(2, b.Vault.Dirty);
+        Assert.Equal(3, b.Cursor);
+        Assert.Empty(b.Pushes);
+        Assert.Equal(0, b.Reservations);
+    }
+
+    [Fact]
+    public async Task RemediationViewerRetainsLocalVariantAndPreparedBatch()
+    {
+        a.Note("start");
+        await a.Sync();
+        await b.Sync();
+        b.Change("variant");
+        a.Change("remote");
+        await a.Sync();
+        b.Restart();
+        Assert.True((await b.Sync(viewer: true)).Viewer);
+        b.Restart();
+        var remote = b.Notes.getAll().Single(x => x.Content == "remote");
+        Assert.True(remote.Sync!.ReadOnly);
+        Assert.Throws<InvalidOperationException>(() => b.Notes.UpdateAndSave(new() { Id = remote.Id, Content = "edit" }, remote.Sync.Revision));
+        Assert.Throws<InvalidOperationException>(() => b.Notes.RemoveAndSave(remote.Id, remote.Sync.Revision));
+        var n = Assert.Single(a.Notes.getAll());
+        a.Notes.RemoveAndSave(n.Id, n.Sync!.Revision);
+        await a.Sync();
+        await b.Sync(viewer: true);
+        b.Restart();
+        Assert.Equal("variant", Assert.Single(b.Notes.getAll()).Content);
+        Assert.Equal(1, b.Vault.Dirty);
+        Assert.Empty(b.Pushes);
+        Assert.Equal(0, b.Reservations);
+
+        a.Note("unsent");
+        a.Denied = true;
+        await Assert.ThrowsAsync<HttpRequestException>(() => a.Sync());
+        var prepared = a.Journal.PreparePush()!;
+        a.Restart();
+        int pushes = a.Pushes.Count;
+        int reservations = a.Reservations;
+        await a.Sync(viewer: true);
+        Assert.Equal(pushes, a.Pushes.Count);
+        Assert.Equal(reservations, a.Reservations);
+        Assert.Equal(prepared.Body, a.Journal.PreparePush()!.Body);
+    }
+
+    [Fact]
+    public async Task RemediationOversizedEditDoesNotAckUnprojectedReplacement()
+    {
+        a.Note("base");
+        await a.Sync();
+        await b.Sync();
+        b.Change(new string('x', 262144));
+        b.Restart();
+        Assert.Equal(1, (await b.Sync()).Oversized);
+        a.Change("competing");
+        a.Note("independent");
+        await a.Sync();
+        int acks = b.Acks.Count;
+        FileWorker.TestingFailPointHook = (path, stage) =>
+        {
+            if (stage == AtomicWriteStage.BeforeCommit && path.EndsWith("notes.dat")) throw new IOException();
+        };
+        await Assert.ThrowsAsync<IOException>(() => b.Sync());
+        FileWorker.TestingFailPointHook = hook;
+        Assert.Equal(acks, b.Acks.Count);
+        b.Restart();
+        Assert.NotNull(b.Journal.ReadPendingAcknowledgement());
+        Assert.Equal(262144, Assert.Single(b.Notes.getAll()).Content.Length);
+        Assert.Equal(0, b.Reservations);
+        Assert.Equal(1, (await b.Sync()).Oversized);
+        Assert.Null(b.Journal.ReadPendingAcknowledgement());
+        b.Restart();
+        var variant = b.Notes.getAll().Single(x => x.Sync!.Dirty);
+        Assert.Equal(262144, variant.Content.Length);
+        Assert.Contains(b.Notes.getAll(), x => x.Content == "independent");
+        Assert.True(b.Notes.getAll().Single(x => x.Content == "competing").Sync!.ReadOnly);
+        b.Notes.UpdateAndSave(new() { Id = variant.Id, Content = "shorter" }, variant.Sync!.Revision);
+        var review = (await b.Sync()).Review!;
+        Assert.Equal(2, review.Heads.Count);
+        Assert.Equal(1, b.Reservations);
+        await b.Sync(ConflictReview.Make(review, ReviewAction.KeepVersion,
+            review.Versions.Single(x => x.Source == VersionSource.ThisDevice).Revision));
+        b.Restart();
+        Assert.Equal(["independent", "shorter"], b.Notes.getAll().Select(x => x.Content).Order());
+    }
+
+    [Fact]
+    public async Task RemediationFieldMergeStartsWithSelectedSources()
+    {
+        a.Note("base");
+        await a.Sync();
+        for (int i = 1; i <= 17; i++)
+            server.Add(Incoming(server[0].RecordId, [server[0].RevisionId], $"field-{i}"));
+        var review = (await b.Sync()).Review!;
+        var origins = ConflictReview.Fields(review.Kind).Select((field, i) => (field, i))
+            .ToDictionary(x => x.field, x => review.Heads[16 - x.i]);
+        var selected = server.FindIndex(x => x.RevisionId == origins[RecordField.Note]);
+        await b.Sync(ConflictReview.Make(review, ReviewAction.MergeFields, selected: origins));
+        Assert.All(origins.Values, id => Assert.Contains(id, server[18].ParentRevisions));
+        b.Restart();
+        await b.Sync();
+        Assert.Equal($"field-{selected}", Assert.Single(b.Notes.getAll()).Content);
+        Assert.Single(b.Journal.AllHeads());
+    }
+
+    [Fact]
+    public async Task RemediationStageRejectsAHeadAddedDuringReservation()
+    {
+        a.Note("start");
+        await a.Sync();
+        var first = server.Single();
+        for (int i = 0; i < 9; i++)
+            server.Add(Incoming(first.RecordId, [first.RevisionId], $"v{i}"));
+        var snapshot = (await b.Sync()).Review!;
+        var plan = ConflictReview.Make(snapshot, ReviewAction.KeepVersion, server[1].RevisionId);
+        using var active = new ActiveSyncEpoch(key, 1, () => 1, 1);
+        Task<byte[]> Race(CancellationToken ct)
+        {
+            var late = Incoming(first.RecordId, [first.RevisionId], "late");
+            b.Journal.CommitPull(new(1, [late], "race", false), _ => { });
+            return Task.FromResult<byte[]>([0,0,0,2,0,0,0,0,0,0,0,1]);
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new VaultSync(b.Journal, b, b.Vault, active, Race, active.RequireCurrent).RunAsync(default, plan));
+        b.Restart();
+        Assert.Equal(10, b.Journal.AllHeads().Count);
+        Assert.Equal(0, b.Journal.PendingCount);
         Assert.Empty(b.Pushes);
     }
 

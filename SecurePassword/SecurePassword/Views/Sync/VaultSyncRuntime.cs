@@ -11,6 +11,7 @@ internal sealed class VaultSyncRuntime : IDisposable
 {
     private const string Consent = "securepassword.sync-consent.v1";
     private readonly string journalPath = FileWorker.ResolvePath("sync-events.sqlite");
+    private readonly SyncActivation activation;
     private readonly VaultSessionService session;
     private readonly keyManager keys;
     private readonly VaultProjection vault;
@@ -26,6 +27,8 @@ internal sealed class VaultSyncRuntime : IDisposable
     {
         (this.session, this.keys, this.passwords, this.cards, this.notes) = (session, keys, passwords, cards, notes);
         vault = new(passwords, cards, notes);
+        activation = new(journalPath, () => SecureStorage.Default.GetAsync(Consent),
+            value => SyncProtectedStorage.WriteAsync(Consent, value));
         passwords.TrackChanges = cards.TrackChanges = notes.TrackChanges = true;
         Scheduler = new(session, Context, Pending, Run, FileWorker.ResolvePath("sync-dispatch.json"));
         events = new(window, Scheduler.Request, Scheduler.Invalidate);
@@ -83,17 +86,37 @@ internal sealed class VaultSyncRuntime : IDisposable
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
-    internal async Task EnableAsync(long generation, CancellationToken ct)
+    private async Task<string> CurrentBinding() => Binding((await Protected()).State);
+
+    internal async Task<(string Binding, string Prompt)> ActivationPromptAsync()
     {
         var (p, state) = await Protected();
-        if (Configured || await SecureStorage.Default.GetAsync(Consent) is not null ||
-            !session.IsAuthenticated || session.Generation != generation || !keys.IsDekLoaded())
-            throw new InvalidOperationException();
-        ct.ThrowIfCancellationRequested();
-        await SyncProtectedStorage.WriteAsync(Consent, Binding(state));
-        ct.ThrowIfCancellationRequested();
-        if (!session.IsAuthenticated || session.Generation != generation) throw new InvalidOperationException();
-        _ = new SyncJournal(journalPath, new(p.Origin), p.Vault, state.Device);
+        var saved = await SecureStorage.Default.GetAsync(Consent);
+        if (!Configured && saved is not null && !saved.StartsWith("preparing:", StringComparison.Ordinal))
+            throw new JournalRecoveryException();
+        var prefix = saved is null ? "Только для синтетических данных." : "Продолжить прерванное подключение?";
+        var prompt = p.Role == "viewer"
+            ? $"Изменений на устройстве — {vault.Dirty}. Сохранить их отдельно и получать записи только для чтения?"
+            : "Передавать изменения этого хранилища в подтверждённый профиль?";
+        return (Binding(state), $"{prefix} {prompt}");
+    }
+
+    internal async Task EnableAsync(long generation, CancellationToken ct, string? expectedBinding = null)
+    {
+        var version = keys.KeyVersion;
+        void Current()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!session.IsAuthenticated || session.Generation != generation || !keys.IsDekLoaded() ||
+                keys.KeyVersion != version || Volatile.Read(ref management) != 0) throw new OperationCanceledException();
+        }
+        Current();
+        var (p, state) = await Protected();
+        Current();
+        var binding = Binding(state);
+        if (expectedBinding is not null && expectedBinding != binding) throw new EpochChangedException();
+        await activation.OpenAsync(new(new(p.Origin), p.Vault, state.Device), binding, true, CurrentBinding, Current, ct);
+        Current();
         await Scheduler.RetryAsync(ct);
     }
 
@@ -107,10 +130,9 @@ internal sealed class VaultSyncRuntime : IDisposable
         }
         var (p, state) = await Protected();
         Current();
-        if (!Configured || await SecureStorage.Default.GetAsync(Consent) != Binding(state))
-            throw new EpochChangedException();
+        var journal = await activation.OpenAsync(new(new(p.Origin), p.Vault, state.Device),
+            Binding(state), false, CurrentBinding, Current, ct);
         Current();
-        var journal = new SyncJournal(journalPath, new(p.Origin), p.Vault, state.Device) { BeforeCommit = Current };
         var http = DevicePairingPage.SharedHttp;
         var hpke = DevicePairingPage.SharedHpke ?? throw new InvalidOperationException();
         string client = typeof(DevicePairingClient).Assembly.GetName().Version!.ToString(3);

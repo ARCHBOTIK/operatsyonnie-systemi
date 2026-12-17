@@ -166,7 +166,7 @@ public class SecureRepository<T> where T : class, IHasID, new()
 
     private VaultRevision? Edit(T current, bool deleted, Guid? expected)
     {
-        if (current.Sync?.Deleted == true || expected != current.Sync?.Revision)
+        if (current.Sync is { Deleted: true } or { ReadOnly: true } || expected != current.Sync?.Revision)
             throw new InvalidOperationException("The displayed version changed.");
         if (!TrackChanges && current.Sync is null) return null;
         var old = current.Sync;
@@ -221,19 +221,43 @@ public class SecureRepository<T> where T : class, IHasID, new()
         }
     }
 
-    internal bool ApplyProjection(IReadOnlyList<T> rows, Action requireCurrent)
+    internal bool ApplyProjection(IReadOnlyList<T> rows, Action requireCurrent, bool viewer = false,
+        IReadOnlyDictionary<Guid, Guid?>? oversized = null)
     {
         lock (_gate)
         {
             EnsureUnlocked();
             var staged = new List<T>(_items);
             int next = staged.Select(x => x.Id).DefaultIfEmpty().Max();
+            var tracked = staged.Where(x => x.Sync is not null).ToLookup(x => x.Sync!.Record);
             bool changed = false;
             foreach (var row in rows)
             {
-                var old = staged.SingleOrDefault(x => x.Sync?.Record == row.Sync!.Record);
-                if (old?.Sync?.Dirty == true) return false;
-                if (old?.Sync?.Revision == row.Sync!.Revision) continue;
+                var stamp = row.Sync!;
+                var versions = tracked[stamp.Record];
+                var local = versions.SingleOrDefault(x => !x.Sync!.ReadOnly);
+                var copy = versions.SingleOrDefault(x => x.Sync!.ReadOnly);
+                var old = local ?? copy;
+                if (local?.Sync is { Dirty: true } edit)
+                {
+                    if (!viewer)
+                    {
+                        if (oversized is null || !oversized.TryGetValue(edit.Revision, out var basis)) return false;
+                        if (basis == stamp.Revision && copy is null) continue;
+                    }
+                    // Project a competing branch separately, before ACK. The
+                    // editable variant retains its original parent and local ID.
+                    row.Sync = stamp with { ReadOnly = true };
+                    old = copy;
+                }
+                else if (local is not null && copy is not null)
+                {
+                    // A single resolved head replaces both displayed versions.
+                    // All historical revisions remain in the journal.
+                    staged.Remove(copy);
+                    changed = true;
+                }
+                if (old?.Sync?.Revision == stamp.Revision && old.Sync.ReadOnly == row.Sync!.ReadOnly) continue;
                 row.Id = old?.Id ?? checked(++next);
                 if (old is not null) staged.Remove(old);
                 staged.Add(row);

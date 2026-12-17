@@ -13,9 +13,28 @@ public sealed class SyncSchedulerTests : IDisposable
 
     public SyncSchedulerTests() => session.MarkAuthenticated();
 
-    private SyncScheduler Create(SyncWorker worker) => new(session,
+    private SyncScheduler Create(SyncWorker worker, int pending = 0) => new(session,
         () => new(true, session.Generation, false, false, true, true, false, false, false, false, link, 0, true),
-        () => 0, worker, Path.Combine(root.FullName, "policy.json"));
+        () => pending, worker, Path.Combine(root.FullName, "policy.json"));
+
+    [Theory]
+    [InlineData(true, "VIEWER")]
+    [InlineData(false, "SIZE")]
+    public async Task RemediationPartialProgressIsVisibleWithoutFullSuccess(bool viewer, string code)
+    {
+        using var scheduler = Create((check, connected, plan, ct) =>
+        {
+            connected();
+            return Task.FromResult(new VaultSyncResult(viewer ? 0 : 1, 2, 1, null, viewer, viewer ? 0 : 1));
+        }, pending: 1);
+        await scheduler.RetryAsync(default);
+        var state = scheduler.Read().Snapshot;
+        Assert.Equal(Phase.Queued, state.Phase);
+        Assert.Equal(1, state.Pending);
+        Assert.Equal(2, state.AppliedCursor);
+        Assert.Null(state.LastSuccess);
+        Assert.Equal(code, SyncStatusText.Present(state, false).DiagnosticCode);
+    }
 
     [Theory]
     [InlineData(true)]
@@ -101,6 +120,74 @@ public sealed class SyncSchedulerTests : IDisposable
         await scheduler.RetryAsync(default);
         Assert.Equal(Phase.Completed, scheduler.Read().Snapshot.Phase);
         Assert.NotNull(scheduler.Read().Snapshot.LastSuccess);
+    }
+
+    private sealed class ProbeHandler(string path, string retry) : HttpMessageHandler
+    {
+        internal int Calls;
+        internal bool Limited = true;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            ++Calls;
+            var target = request.RequestUri!.Segments.Last();
+            if (Limited && target == path)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent(Environment.GetEnvironmentVariable($"SP057_PROBE_{target}") ??
+                        """{"type":"about:blank","status":429,"code":"rate_limited","title":"rate_limited"}""",
+                        System.Text.Encoding.UTF8, "application/problem+json")
+                };
+                response.Headers.TryAddWithoutValidation("Retry-After", retry);
+                return Task.FromResult(response);
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(target == "readiness" ? """{"ok":true}""" :
+                    """{"protocolVersion":1,"schemaVersion":1,"minimumClientVersion":"1.2.0"}""",
+                    System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData("readiness")]
+    [InlineData("capabilities")]
+    public async Task RemediationRateLimitedProbe(string path)
+    {
+        var handler = new ProbeHandler(path, "40");
+        using var http = new HttpClient(handler);
+        var probe = new SyncServerProbe(http);
+        var start = DateTimeOffset.UtcNow;
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => probe.CheckAsync("https://sync.example", default));
+        Assert.Equal(HttpStatusCode.TooManyRequests, error.StatusCode);
+        Assert.InRange(Assert.IsType<DateTimeOffset>(error.Data["RetryAfter"]), start.AddSeconds(40), DateTimeOffset.UtcNow.AddSeconds(40));
+        async Task<VaultSyncResult> Worker(Action check, Action connected, SecurePassword.Views.History.ReviewPlan? plan, CancellationToken ct)
+        {
+            if ((await probe.CheckAsync("https://sync.example", ct)).Status != ServerProbeStatus.Ready)
+                throw new InvalidDataException();
+            connected();
+            return new(0, 1, 0, null);
+        }
+        using (var scheduler = Create(Worker))
+        {
+            await scheduler.RetryAsync(default);
+            Assert.Equal(Phase.Degraded, scheduler.Read().Snapshot.Phase);
+        }
+        handler.Limited = false;
+        int calls = handler.Calls;
+        using (var restarted = Create(Worker)) await restarted.RetryAsync(default);
+        Assert.Equal(calls, handler.Calls);
+        var file = Path.Combine(root.FullName, "policy.json");
+        var policy = System.Text.Json.JsonSerializer.Deserialize(File.ReadAllBytes(file), DispatchJson.Default.DispatchPolicy)!;
+        Assert.True(policy.Due >= start.AddSeconds(40));
+        File.WriteAllBytes(file, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            policy with { Due = DateTimeOffset.UtcNow.AddSeconds(-1) }, DispatchJson.Default.DispatchPolicy));
+        using var resumed = Create(Worker);
+        await resumed.RetryAsync(default);
+        Assert.Equal(Phase.Completed, resumed.Read().Snapshot.Phase);
+        using var invalid = new HttpClient(new ProbeHandler(path, "0"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => new SyncServerProbe(invalid).CheckAsync("https://sync.example", default));
     }
 
     public void Dispose()

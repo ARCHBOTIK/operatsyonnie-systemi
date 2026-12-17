@@ -62,7 +62,9 @@ internal sealed class ConflictReviewPage : ContentPage
         rows.Clear();
         plan = null;
         apply.IsEnabled = false;
-        info.Text = "Просмотрите текущие и прошлые версии.";
+        info.Text = snapshot.Heads.Count > 8
+            ? "Версии будут объединены поэтапно. После прерывания заново проверьте оставшиеся версии."
+            : "Просмотрите текущие и прошлые версии.";
         var current = snapshot.Versions.Where(v => snapshot.Heads.Contains(v.Revision)).ToArray();
         int number = 0;
         foreach (var version in current.Concat(snapshot.Versions.Where(v => !snapshot.Heads.Contains(v.Revision))))

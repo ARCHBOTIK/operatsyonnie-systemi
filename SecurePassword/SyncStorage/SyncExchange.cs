@@ -33,7 +33,9 @@ public sealed class SyncExchange
     }
 
     /// <summary>Processes at most one push and one fresh page. Keeps pending data on failure.</summary>
-    public async Task<SyncRound> RunAsync(CancellationToken ct = default)
+    public Task<SyncRound> RunAsync(CancellationToken ct = default) => RunAsync(ct, true);
+
+    internal async Task<SyncRound> RunAsync(CancellationToken ct, bool canWrite)
     {
         await gate.WaitAsync(ct);
         try
@@ -42,7 +44,7 @@ public sealed class SyncExchange
             if (journal.ReadPendingAcknowledgement() is { } saved)
                 await CompleteAcknowledgementAsync(saved, ct);
 
-            int sent = await SendBatchAsync(ct);
+            int sent = canWrite ? await SendBatchAsync(ct) : 0;
 
             var page = await channel.ReadAsync(ct);
             if (page.HasMore && page.Changes is { Length: 0 })
@@ -51,7 +53,7 @@ public sealed class SyncExchange
             var pending = journal.CommitPull(page, authenticate);
             var outcome = await CompleteAcknowledgementAsync(pending, ct);
             return new(sent, page.Changes.Length,
-                page.HasMore || journal.PendingCount > 0 || outcome == AcknowledgementResult.CursorExpired);
+                page.HasMore || canWrite && journal.PendingCount > 0 || outcome == AcknowledgementResult.CursorExpired);
         }
         finally { gate.Release(); }
     }

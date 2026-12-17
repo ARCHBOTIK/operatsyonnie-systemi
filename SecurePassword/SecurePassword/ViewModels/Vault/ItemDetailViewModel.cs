@@ -13,6 +13,7 @@ namespace SecurePassword.ViewModels.Vault;
 public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 {
     private Guid? _displayedRevision;
+    private bool _readOnly;
     private readonly SecureRepository<PasswordEntry> _passwordRepo;
     private readonly SecureRepository<CardEntry> _cardRepo;
     private readonly SecureRepository<NoteEntry> _noteRepo;
@@ -88,8 +89,8 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
         CopyCardHolderCommand = new AsyncRelayCommand(CopyCardHolderAsync);
         CopyCvvCommand = new AsyncRelayCommand(CopyCvvAsync);
         CopyNoteContentCommand = new AsyncRelayCommand(CopyNoteContentAsync);
-        EditCommand = new AsyncRelayCommand(EditAsync);
-        DeleteCommand = new AsyncRelayCommand(DeleteAsync);
+        EditCommand = new AsyncRelayCommand(EditAsync, () => !_readOnly);
+        DeleteCommand = new AsyncRelayCommand(DeleteAsync, () => !_readOnly);
         CloseCommand = new AsyncRelayCommand(CloseAsync);
     }
 
@@ -337,6 +338,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
         ItemType = type;
 
         Guid? loadedRevision = null;
+        bool readOnly = false;
         string loadedTitle = string.Empty;
         string loadedTypeDisplayName = string.Empty;
         string loadedIconSource = string.Empty;
@@ -367,6 +369,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
                         if (p is not null)
                         {
                             loadedRevision = p.Sync?.Revision;
+                            readOnly = p.Sync?.ReadOnly == true;
                             found = true;
                             loadedTitle = p.Title;
                             loadedLogin = p.Login;
@@ -382,6 +385,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
                         if (c is not null)
                         {
                             loadedRevision = c.Sync?.Revision;
+                            readOnly = c.Sync?.ReadOnly == true;
                             found = true;
                             loadedTitle = c.Title;
                             loadedCardNumber = c.CardNumber;
@@ -399,6 +403,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
                         if (n is not null)
                         {
                             loadedRevision = n.Sync?.Revision;
+                            readOnly = n.Sync?.ReadOnly == true;
                             found = true;
                             loadedTitle = n.Title;
                             loadedNoteContent = n.Content;
@@ -441,6 +446,9 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
         }
 
         _displayedRevision = loadedRevision;
+        _readOnly = readOnly;
+        ((AsyncRelayCommand)EditCommand).RaiseCanExecuteChanged();
+        ((AsyncRelayCommand)DeleteCommand).RaiseCanExecuteChanged();
         Title = loadedTitle;
         TypeDisplayName = loadedTypeDisplayName;
         IconSource = loadedIconSource;

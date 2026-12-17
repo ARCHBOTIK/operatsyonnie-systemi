@@ -26,15 +26,16 @@ internal sealed class SyncStatusPage : ContentPage
         var connect = new Button { Text = "Включить тестовый обмен", IsVisible = runtime is { Configured: false } };
         connect.Clicked += async (_, _) =>
         {
-            if (runtime is null || !session.IsAuthenticated || lifetime is null) return;
+            if (runtime is null || !session.IsAuthenticated || lifetime is not { } current) return;
             long generation = session.Generation;
-            if (await DisplayAlertAsync("Тестовая синхронизация",
-                "Только для синтетических данных. Передавать изменения этого хранилища в подтверждённый профиль?",
-                "Включить", "Отмена"))
+            await ActAsync(async ct =>
             {
-                await ActAsync(ct => runtime.EnableAsync(generation, ct));
-                connect.IsVisible = !runtime.Configured;
-            }
+                var (binding, prompt) = await runtime.ActivationPromptAsync();
+                if (lifetime == current && session.IsAuthenticated && generation == session.Generation &&
+                    await DisplayAlertAsync("Тестовая синхронизация", prompt, "Включить", "Отмена"))
+                    await runtime.EnableAsync(generation, ct, binding);
+            });
+            connect.IsVisible = !runtime.Configured;
         };
         review.Clicked += async (_, _) =>
         {
@@ -122,6 +123,16 @@ internal sealed class SyncStatusPage : ContentPage
             SemanticScreenReader.Default.Announce(serverResult.Text);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+        {
+            if (lifetime == current) serverResult.Text = e.Data["RetryAfter"] is DateTimeOffset due && due != DateTimeOffset.MaxValue
+                ? $"Сервер ограничил запросы. Повторите после {due.ToLocalTime():G}."
+                : "Сервер ограничил запросы. Проверьте срок повтора.";
+        }
+        catch (InvalidDataException)
+        {
+            if (lifetime == current) serverResult.Text = "Некорректный ответ сервера.";
+        }
         finally
         {
             if (lifetime == current)
@@ -138,8 +149,9 @@ internal sealed class SyncStatusPage : ContentPage
         heading.Text = report.Headline;
         info.Text = report.NextStep;
         counters.IsVisible = report.Pending.HasValue;
+        var counterLabel = report.DiagnosticCode == "VIEWER" ? "Остались на устройстве" : "Ожидают";
         counters.Text = report.Pending is int pending
-            ? $"Ожидают: {pending}\nПоследнее подтверждение: {report.LastConfirmed?.ToLocalTime().ToString("g") ?? "нет"}"
+            ? $"{counterLabel}: {pending}\nПоследнее подтверждение: {report.LastConfirmed?.ToLocalTime().ToString("g") ?? "нет"}"
             : string.Empty;
         retry.Text = current?.Snapshot.Phase is SyncPrototype.Phase.Unauthorized or SyncPrototype.Phase.Blocked
             ? "Проверить доступ заново" : "Повторить";
@@ -160,6 +172,7 @@ internal sealed class SyncStatusPage : ContentPage
         string? failure = null;
         try { await action(ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (JournalRecoveryException) { failure = "Журнал отсутствует или заменён. Нужна сверка с владельцем. Согласие сохранено."; }
         catch (Exception) { failure = "Действие не подтверждено. Проверьте текущее состояние."; }
         finally
         {

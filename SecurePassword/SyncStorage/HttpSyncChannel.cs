@@ -150,7 +150,7 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
         _ => false
     };
 
-    private static async Task RequireSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    internal static async Task RequireSuccessAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if ((int)response.StatusCode >= 400) await ReadProblemAsync(response, ct);
         RequireStatus(response, HttpStatusCode.OK);
