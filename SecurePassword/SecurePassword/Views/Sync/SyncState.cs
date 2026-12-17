@@ -18,6 +18,17 @@ internal sealed class SyncState(TimeProvider? timeProvider = null)
 
     public Snapshot Current { get { lock (_gate) return _value; } }
 
+    internal void Restore(DateTimeOffset? success, string? reason = null)
+    {
+        lock (_gate)
+        {
+            if (_lease.HasValue) throw new InvalidOperationException();
+            _value = _value with { LastSuccess = success, Reason = reason,
+                Phase = reason is null ? Phase.Idle : Phase.Blocked };
+            _barrier = reason is not null;
+        }
+    }
+
     public void ObservePending(int total)
     {
         if (total < 0) throw new ArgumentOutOfRangeException(nameof(total));
@@ -72,7 +83,7 @@ internal sealed class SyncState(TimeProvider? timeProvider = null)
 
     // Only the durable apply adapter may supply receipt and cursor evidence.
     public bool Finish(long generation, Outcome outcome, int confirmed = 0,
-        long? appliedCursor = null, bool reconciled = false)
+        long? appliedCursor = null, bool reconciled = false, string? detail = null)
     {
         if (confirmed < 0 || !Enum.IsDefined(outcome)) throw new ArgumentOutOfRangeException();
         lock (_gate)
@@ -109,7 +120,7 @@ internal sealed class SyncState(TimeProvider? timeProvider = null)
                 _ => throw new InvalidOperationException()
             };
             _barrier = transition.Item1 is Phase.Conflict or Phase.Unauthorized or Phase.Blocked;
-            _value = _value with { Phase = transition.Item1, Reason = transition.Item2 };
+            _value = _value with { Phase = transition.Item1, Reason = detail ?? transition.Item2 };
             return true;
         }
     }

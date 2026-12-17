@@ -168,6 +168,7 @@ internal sealed class DevicePairingPage : ContentPage
     {
         base.OnAppearing();
         visible = true;
+        (Application.Current as App)?.SyncRuntime?.BeginManagement();
         session.StateChanged += OnSessionChanged;
         if (Hpke is null) info.Text = "Безопасное подключение устройств недоступно в этой сборке.";
         SetControls();
@@ -189,6 +190,7 @@ internal sealed class DevicePairingPage : ContentPage
         visible = false;
         session.StateChanged -= OnSessionChanged;
         Clear();
+        (Application.Current as App)?.SyncRuntime?.EndManagement();
         base.OnDisappearing();
     }
 
@@ -270,11 +272,18 @@ internal sealed class DevicePairingPage : ContentPage
                     if(!Guid.TryParseExact(input,"D",out var id)||id==Guid.Empty||id.ToString("D")!=input||input==p.AuthorityId)
                         throw new InvalidDataException();
                     var snapshot=await rotation.InspectAsync(p,ct);
-                    var digest=DeviceRotationWorkflow.RecipientDigest(snapshot.Recipients);
-                    if(!Current()||!await DisplayAlertAsync("Замена таблицы",
-                        $"Подтвердите изоляцию прежней таблицы, новый TableId и сверенный состав устройств по доверенному каналу.\n{p.Vault:D}\n{p.AuthorityId} → {input}\nУстройств {snapshot.Recipients.Length}\nSHA-256 списка {digest}\nПотребуются новый ключ и подтверждения всех устройств.",
-                        "Создать план","Отмена")||!Current())return;
-                    await rotation.BeginOwnerAsync(p,credential.Device,snapshot.Version,null,engine.Active!,ct,input,digest);
+                    if(!Current())return;
+                    foreach(var r in snapshot.Recipients.OrderBy(x=>x.Device))
+                    {
+                        if(!await DisplayAlertAsync("Сверьте с реестром владельца",
+                            $"{r.Device:D} · {r.Role}\nP-256 SHA-256 {DeviceRotationWorkflow.Fingerprint(r.PublicKey,91)}\nX25519 SHA-256 {DeviceRotationWorkflow.Fingerprint(r.RecipientKey,32)}",
+                            "Совпадает","Отмена")||!Current())return;
+                    }
+                    var digest=await DisplayPromptAsync("Замена таблицы · recovery",
+                        $"Подтвердите изоляцию прежней таблицы. Хранилище {p.Vault:D}, эпоха {p.Epoch}, версия {snapshot.Version}.\n{p.AuthorityId} → {input}\nВведите SHA-256 операции из независимого офлайн-реестра.",
+                        "Создать план","Отмена",maxLength:64);
+                    if(!Current()||digest is not {Length:64}||!digest.All(char.IsAsciiHexDigit))return;
+                    await rotation.BeginOwnerAsync(p,credential.Device,snapshot.Version,null,engine.Active!,ct,input,digest.ToLowerInvariant());
                 }
                 else
                 {
@@ -300,20 +309,38 @@ internal sealed class DevicePairingPage : ContentPage
         finally {engine.Dispose();writer=null;active=null;SetControls();}
     }
 
+    internal static NonceWriterSession CreateWriter(SyncBootstrapProfile p, Guid device, ActiveSyncEpoch key)
+    {
+        var storage = $"{WriterKey}.{p.Vault:N}.{device:N}.{key.Epoch}.{key.KeyCommitment}";
+        return new NonceWriterSession(EnrollmentHttp,
+            typeof(DevicePairingClient).Assembly.GetName().Version!.ToString(3),
+            Path.Combine(FileSystem.AppDataDirectory, "sync-nonce"),
+            () => SecureStorage.Default.GetAsync(storage), value => SyncProtectedStorage.WriteAsync(storage, value));
+    }
+
     private async Task OpenWriterAsync(CredentialAccepted credential, CancellationToken ct)
     {
         if (!credential.Rights.Contains("write")) return;
         var engine = Enrollment();
         var key = engine.Active ?? throw new InvalidDataException("Epoch unavailable.");
         var p = profile ?? throw new InvalidDataException("Trust profile unavailable.");
-        var storage = $"{WriterKey}.{p.Vault:N}.{credential.Device:N}.{key.Epoch}.{key.KeyCommitment}";
-        var candidate = new NonceWriterSession(EnrollmentHttp,
-            typeof(DevicePairingClient).Assembly.GetName().Version!.ToString(3),
-            Path.Combine(FileSystem.AppDataDirectory, "sync-nonce"),
-            () => SecureStorage.Default.GetAsync(storage), value => SyncProtectedStorage.WriteAsync(storage, value));
+        var candidate = CreateWriter(p, credential.Device, key);
         await Task.Run(()=>candidate.OpenAsync(p, credential.Device, key, token => engine.CredentialAsync(p, token), ct),ct);
         key.RequireCurrent(); ct.ThrowIfCancellationRequested();
         writer = candidate;
+    }
+
+    private async Task ShowLocalRecordAsync(CredentialAccepted credential, CancellationToken ct)
+    {
+        var saved=await SyncProtectedStorage.ReadIdentityAsync()??throw new InvalidDataException();
+        var local=JsonSerializer.Deserialize(saved,PairingJson.Default.LocalPairingRequest)??throw new InvalidDataException();
+        ct.ThrowIfCancellationRequested();
+        if(!visible||!session.IsAuthenticated||profile is null||local.Vault!=profile.Vault||local.Origin!=profile.Origin)return;
+        using var signing=DeviceEnrollmentWorkflow.SigningKey(local);
+        var p256=DeviceRotationWorkflow.Fingerprint(DevicePairingClient.PublicKey(signing),91);
+        var x25519=DeviceRotationWorkflow.Fingerprint(local.RecipientKey!,32);
+        requestDetails.Text=$"Для доверенного реестра владельца\nХранилище {profile.Vault:D}, эпоха {credential.Epoch}\nУстройство {credential.Device:D} · {profile.Role}\nP-256 SHA-256 {p256}\nX25519 SHA-256 {x25519}";
+        requestDetails.IsVisible=true;
     }
 
     private async Task UpdateAsync(bool create)
@@ -338,6 +365,9 @@ internal sealed class DevicePairingPage : ContentPage
             {
                 var storedEnrollment = await SyncProtectedStorage.ReadEnrollmentAsync();
                 if (storedEnrollment is not null && JsonSerializer.Deserialize(storedEnrollment,
+                    EnrollmentJson.Default.ProtectedEnrollmentState)?.ExpiredWithoutGrant == true)
+                    throw new EnrollmentExpiredException();
+                if (storedEnrollment is not null && JsonSerializer.Deserialize(storedEnrollment,
                     EnrollmentJson.Default.ProtectedEnrollmentState) is { ReceiptConfirmed: true, EpochKey: not null })
                 {
                     var state=JsonSerializer.Deserialize(storedEnrollment,EnrollmentJson.Default.ProtectedEnrollmentState)!;
@@ -355,6 +385,7 @@ internal sealed class DevicePairingPage : ContentPage
                     profile=await SyncProtectedStorage.ReadProfileAsync()??throw new InvalidDataException();
                     var restored = await Enrollment().EnrollAsync(profile, request.Token);
                     await OpenWriterAsync(restored, request.Token);
+                    await ShowLocalRecordAsync(restored,request.Token);
                     if (!visible || !session.IsAuthenticated || request.IsCancellationRequested) return;
                     info.Text = $"Устройство подключено. Подтверждена эпоха {restored.Epoch}. Синхронизация подключается отдельно.";
                     return;
@@ -374,6 +405,7 @@ internal sealed class DevicePairingPage : ContentPage
             {
                 var credential = await Enrollment().EnrollAsync(profile, request.Token);
                 await OpenWriterAsync(credential, request.Token);
+                await ShowLocalRecordAsync(credential,request.Token);
                 if (!visible || !session.IsAuthenticated || request.IsCancellationRequested) return;
                 info.Text = $"Устройство подключено. Подтверждена эпоха {credential.Epoch}. Синхронизация подключается отдельно.";
                 return;
@@ -392,6 +424,25 @@ internal sealed class DevicePairingPage : ContentPage
             }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (EnrollmentExpiredException)
+        {
+            try
+            {
+                var cleared = await Enrollment().FinishExpiredAsync(profile,
+                    () => MainThread.InvokeOnMainThreadAsync(() => DisplayAlertAsync("Допуск истёк",
+                        "Сервер подтвердил, что устройство не зарегистрировано. Удалить ключи этой заявки? Для новой заявки потребуется повторное подтверждение владельца.",
+                        "Завершить заявку", "Отмена")),
+                    () => RemoveAsync(StorageKey), () => RemoveAsync(SyncProtectedStorage.Enrollment), request.Token);
+                info.Text = cleared ? "Попытка завершена. Создайте новую заявку и передайте отпечаток владельцу."
+                    : "Просроченная заявка сохранена. Повторите проверку, чтобы завершить её.";
+            }
+            catch { info.Text = "Завершение не подтверждено. Повторите проверку заявки."; }
+            static Task RemoveAsync(string key)
+            {
+                if (!SecureStorage.Default.Remove(key)) throw new IOException();
+                return Task.CompletedTask;
+            }
+        }
         catch (Exception exception)
         {
             if (!visible || !session.IsAuthenticated || request.IsCancellationRequested) return;

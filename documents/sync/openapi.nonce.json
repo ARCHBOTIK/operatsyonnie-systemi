@@ -173,9 +173,10 @@
             "maximum": 4294967295
           },
           "writer": {
+            "description": "32-bit nonce field. Profile N assigns slots 1 through 256 per key domain.",
             "type": "integer",
             "minimum": 1,
-            "maximum": 4294967295
+            "maximum": 256
           },
           "expectedCounter": {
             "type": "integer",
@@ -219,9 +220,10 @@
             "maximum": 4294967295
           },
           "writer": {
+            "description": "32-bit nonce field. Profile N assigns slots 1 through 256 per key domain.",
             "type": "integer",
             "minimum": 1,
-            "maximum": 4294967295
+            "maximum": 256
           }
         }
       },
@@ -261,9 +263,10 @@
             "maximum": 4294967295
           },
           "writer": {
+            "description": "32-bit nonce field. Profile N assigns slots 1 through 256 per key domain.",
             "type": "integer",
             "minimum": 1,
-            "maximum": 4294967295
+            "maximum": 256
           },
           "counter": {
             "type": "integer",

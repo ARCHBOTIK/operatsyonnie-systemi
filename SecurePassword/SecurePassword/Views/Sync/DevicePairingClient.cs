@@ -60,6 +60,17 @@ internal sealed partial class PairingJson : JsonSerializerContext { }
 internal sealed class PairingHttpException(HttpStatusCode status) : IOException("The pairing request was rejected.")
 {
     internal HttpStatusCode Status { get; } = status;
+    internal static async Task<PairingHttpException> FromAsync(HttpResponseMessage response,CancellationToken ct)
+    {
+        var failure=new PairingHttpException(response.StatusCode);
+        if(response.StatusCode==HttpStatusCode.TooManyRequests)
+        {
+            await SecurePassword.SyncStorage.HttpSyncChannel.ReadProblemAsync(response,ct).ConfigureAwait(false);
+            failure.Data["RetryAfter"]=DateTimeOffset.UtcNow+
+                (response.Headers.RetryAfter?.Delta??throw new InvalidDataException("Invalid retry delay."));
+        }
+        return failure;
+    }
 }
 
 // Approval is informational until authenticated key delivery and activation are available.
@@ -193,7 +204,7 @@ internal sealed class DevicePairingClient(HttpClient client, string clientVersio
         request.Headers.Add("X-SecurePassword-Client-Version", clientVersion);
         if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-        if (response.StatusCode != HttpStatusCode.OK) throw new PairingHttpException(response.StatusCode);
+        if (response.StatusCode != HttpStatusCode.OK) throw await PairingHttpException.FromAsync(response,timeout.Token);
         using var document = await SyncServerProbe.ReadBoundedJsonAsync(response, timeout.Token);
         return document?.RootElement.Deserialize(typeof(T), PairingJson.Default) as T
             ?? throw new InvalidDataException("Invalid pairing response.");

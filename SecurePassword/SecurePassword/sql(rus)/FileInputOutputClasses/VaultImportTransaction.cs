@@ -206,6 +206,10 @@ public sealed class VaultImportTransaction
 
     public void Commit()
     {
+#if SP057_ACCEPTANCE
+        if (File.Exists(FileWorker.ResolvePath("sync-events.sqlite")))
+            throw new InvalidOperationException("Pause and reconcile the enrolled vault before replacement.");
+#endif
         if (Manifest.State != TransactionState.Prepared)
             throw new InvalidOperationException($"Cannot commit transaction in state {Manifest.State}.");
 

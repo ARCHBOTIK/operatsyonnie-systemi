@@ -123,7 +123,7 @@ export function createDynamoNonceAuthority({region,tableArn,tableId,client,docum
       });
     },
     async advance(value,device,expectedCounter) {
-      requireSafe(uuid.test(device??'')&&uint(value.writer)&&Number.isInteger(expectedCounter)&&expectedCounter>=0&&expectedCounter<0xffffffff);
+      requireSafe(uuid.test(device??'')&&uint(value.writer)&&value.writer<=256&&Number.isInteger(expectedCounter)&&expectedCounter>=0&&expectedCounter<0xffffffff);
       return mutate(value,row=>{
         const writer=row.writers[`w${value.writer}`];
         requireSafe(writer && writer.device===device && !writer.revoked && !row.revokedDevices.includes(device) &&

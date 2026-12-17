@@ -12,6 +12,7 @@ namespace SecurePassword.ViewModels.Vault;
 /// </summary>
 public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 {
+    private Guid? _displayedRevision;
     private readonly SecureRepository<PasswordEntry> _passwordRepo;
     private readonly SecureRepository<CardEntry> _cardRepo;
     private readonly SecureRepository<NoteEntry> _noteRepo;
@@ -74,6 +75,9 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
         _logger = logger;
 
         _vaultSession.StateChanged += OnSessionStateChanged;
+        _passwordRepo.Projected += OnProjected;
+        _cardRepo.Projected += OnProjected;
+        _noteRepo.Projected += OnProjected;
 
         TogglePasswordVisibilityCommand = new RelayCommand(TogglePasswordVisibility);
         ToggleCardNumberVisibilityCommand = new RelayCommand(ToggleCardNumberVisibility);
@@ -332,6 +336,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
         ItemId = id;
         ItemType = type;
 
+        Guid? loadedRevision = null;
         string loadedTitle = string.Empty;
         string loadedTypeDisplayName = string.Empty;
         string loadedIconSource = string.Empty;
@@ -361,6 +366,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
                         var p = _passwordRepo.GetItemById(id);
                         if (p is not null)
                         {
+                            loadedRevision = p.Sync?.Revision;
                             found = true;
                             loadedTitle = p.Title;
                             loadedLogin = p.Login;
@@ -375,6 +381,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
                         var c = _cardRepo.GetItemById(id);
                         if (c is not null)
                         {
+                            loadedRevision = c.Sync?.Revision;
                             found = true;
                             loadedTitle = c.Title;
                             loadedCardNumber = c.CardNumber;
@@ -391,6 +398,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
                         var n = _noteRepo.GetItemById(id);
                         if (n is not null)
                         {
+                            loadedRevision = n.Sync?.Revision;
                             found = true;
                             loadedTitle = n.Title;
                             loadedNoteContent = n.Content;
@@ -432,6 +440,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
             return;
         }
 
+        _displayedRevision = loadedRevision;
         Title = loadedTitle;
         TypeDisplayName = loadedTypeDisplayName;
         IconSource = loadedIconSource;
@@ -547,13 +556,15 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 
         try
         {
+            var selected = _displayedRevision;
+            var generation = _vaultSession.Generation;
             bool confirmed = true;
             if (ConfirmDeleteAction is not null)
             {
                 confirmed = await ConfirmDeleteAction.Invoke(Title);
             }
 
-            if (!confirmed || !_vaultSession.IsAuthenticated)
+            if (!confirmed || !_vaultSession.IsAuthenticated || _vaultSession.Generation != generation)
                 return;
 
             await Task.Run(() =>
@@ -561,13 +572,13 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
                 switch (ItemType)
                 {
                     case VaultItemType.Password:
-                        _passwordRepo.RemoveAndSave(ItemId);
+                        _passwordRepo.RemoveAndSave(ItemId, selected);
                         break;
                     case VaultItemType.Card:
-                        _cardRepo.RemoveAndSave(ItemId);
+                        _cardRepo.RemoveAndSave(ItemId, selected);
                         break;
                     case VaultItemType.Note:
-                        _noteRepo.RemoveAndSave(ItemId);
+                        _noteRepo.RemoveAndSave(ItemId, selected);
                         break;
                 }
             });
@@ -653,6 +664,13 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
         NoteContent = string.Empty;
     }
 
+    private void OnProjected() => MainThread.BeginInvokeOnMainThread(() =>
+    {
+        if (_disposed || !_vaultSession.IsAuthenticated || ItemId <= 0) return;
+        ClearSensitiveData();
+        _ = LoadItemAsync(ItemId, ItemType);
+    });
+
     private void OnSessionStateChanged()
     {
         try
@@ -696,6 +714,9 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
         _disposed = true;
 
         _vaultSession.StateChanged -= OnSessionStateChanged;
+        _passwordRepo.Projected -= OnProjected;
+        _cardRepo.Projected -= OnProjected;
+        _noteRepo.Projected -= OnProjected;
         ClearSensitiveData();
 
         base.Dispose();

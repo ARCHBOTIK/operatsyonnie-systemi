@@ -68,7 +68,7 @@ internal sealed class OwnerEnrollmentWorkflow(HttpClient http,string version,IAu
             {Content=JsonContent.Create(state.Offer,OwnerOfferJson.Default.OwnerEpochOffer)};
             request.Headers.Add("X-SecurePassword-Client-Version",version);request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
             using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token).ConfigureAwait(false);Check();
-            if(response.StatusCode!=HttpStatusCode.OK)throw new PairingHttpException(response.StatusCode);
+            if(response.StatusCode!=HttpStatusCode.OK)throw await PairingHttpException.FromAsync(response,timeout.Token).ConfigureAwait(false);
             using var answer=await SyncServerProbe.ReadBoundedJsonAsync(response,timeout.Token).ConfigureAwait(false);Check();
             var accepted=answer?.RootElement.Deserialize(OwnerOfferJson.Default.OwnerOfferAccepted)??throw new InvalidDataException();
             if(accepted.Device==Guid.Empty||accepted.Epoch!=p.Epoch)throw new InvalidDataException();

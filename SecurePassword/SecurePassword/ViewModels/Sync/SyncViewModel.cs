@@ -28,6 +28,23 @@ public enum SyncUiState
 /// </summary>
 public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
 {
+    private Views.Sync.ISyncStatusSource? _recurring;
+    public string RecurringStatus => _recurring is null ? string.Empty :
+        Views.Sync.SyncStatusText.Present(_recurring.Read().Snapshot, _recurring.Read().Paused).Headline;
+    public bool HasRecurringStatus => _recurring is not null;
+
+    internal void AttachStatus(Views.Sync.ISyncStatusSource? source)
+    {
+        if (_recurring is not null) _recurring.Changed -= OnRecurringChanged;
+        _recurring = source;
+        if (_recurring is not null) _recurring.Changed += OnRecurringChanged;
+        OnPropertyChanged(nameof(HasRecurringStatus));
+        OnPropertyChanged(nameof(RecurringStatus));
+    }
+
+    private void OnRecurringChanged() =>
+        MainThread.BeginInvokeOnMainThread(() => OnPropertyChanged(nameof(RecurringStatus)));
+
     private readonly TcpBridge _syncBridge;
     private readonly VaultSessionService _vaultSession;
     private readonly ILogger<SyncViewModel>? _logger;
@@ -572,6 +589,7 @@ public sealed class SyncViewModel : BaseViewModel, ISensitiveViewModel
     {
         if (_disposed) return;
         _disposed = true;
+        AttachStatus(null);
         _vaultSession.StateChanged -= OnSessionStateChanged;
         _syncBridge.StatusChanged -= OnNetworkStatusChanged;
 

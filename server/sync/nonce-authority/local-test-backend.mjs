@@ -15,7 +15,14 @@ export async function openLocalTestBackend(endpoint,pin=randomUUID()) {
     const r=await raw.send(new DescribeTableCommand({...c.input,TableName:name}),o);
     // Emulator lacks this AWS metadata. Only this test adapter synthesizes it.
     return {Table:{...r.Table,TableArn:arn,TableId:tableId,DeletionProtectionEnabled:true}};}};
-  const documentClient={send:async(c,o)=>{if(c.input.TableName!==arn)throw Error();return doc.send(new c.constructor({...c.input,TableName:name}),o);}};
+  let observe;
+  const documentClient={send:async(c,o)=>{
+    if(c.input.TableName!==arn)throw Error();
+    const reply=await doc.send(new c.constructor({...c.input,TableName:name}),o);
+    if(c.constructor.name==='GetCommand'&&c.input.ConsistentRead)observe?.(reply.Item);
+    return reply;
+  }};
   const authority=createDynamoNonceAuthority({region,tableArn:arn,tableId,client,documentClient});
-  return {authority,async close(){try{await raw.send(new DeleteTableCommand({TableName:name}));}finally{raw.destroy();}}};
+  return {authority,observeReads(callback){observe=callback;},
+    async close(){try{await raw.send(new DeleteTableCommand({TableName:name}));}finally{raw.destroy();}}};
 }

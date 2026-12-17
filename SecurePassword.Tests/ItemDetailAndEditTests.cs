@@ -83,6 +83,33 @@ public class ItemDetailAndEditTests : IDisposable
     }
 
 
+    [Fact]
+    public async Task EditAndDetailPersistDirtyRevisionsAndRejectStaleForm()
+    {
+        _noteRepo.TrackChanges = true;
+        using var edit = new ItemEditViewModel(_passwordRepo, _cardRepo, _noteRepo, _session);
+        edit.InitializeForAdd(VaultItemType.Note);
+        edit.NoteContent = "offline";
+        await edit.SaveAsync();
+        var original = Assert.Single(new SecureRepository<NoteEntry>(_notesFilePath, _km).Tracked());
+        Assert.True(original.Sync!.Dirty);
+        edit.InitializeForEdit(original.Id, VaultItemType.Note);
+        _noteRepo.UpdateAndSave(new() { Id = original.Id, Content = "changed" }, original.Sync.Revision);
+        edit.NoteContent = "stale";
+        await edit.SaveAsync();
+        Assert.Equal("changed", _noteRepo.getAll().Single().Content);
+        Assert.NotEmpty(edit.ValidationError);
+        using var detail = new ItemDetailViewModel(_passwordRepo, _cardRepo, _noteRepo, _clipboard, _session);
+        await detail.LoadItemAsync(original.Id, VaultItemType.Note);
+        await detail.DeleteAsync();
+        var reopened = new SecureRepository<NoteEntry>(_notesFilePath, _km);
+        Assert.Empty(reopened.getAll());
+        var deleted = Assert.Single(reopened.Tracked());
+        Assert.Equal(original.Sync.Record, deleted.Sync!.Record);
+        Assert.True(deleted.Sync.Dirty && deleted.Sync.Deleted);
+        Assert.Empty(deleted.Content);
+    }
+
     // ─── 44. Detail Tests ──────────────────────────────────────────────────────
 
     [Fact]

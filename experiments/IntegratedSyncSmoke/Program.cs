@@ -7,6 +7,28 @@ using Wire = SecurePassword.SyncStorage.SyncRevision;
 using PullPage = SecurePassword.SyncStorage.SyncPullPage;
 
 var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+if (args is ["--problems"])
+{
+    var seen = new HashSet<int>();
+    while (await Console.In.ReadLineAsync() is { } line)
+    {
+        using var sample = JsonDocument.Parse(line);
+        var wire = sample.RootElement;
+        var status = wire.GetProperty("status").GetInt32();
+        using var response = new HttpResponseMessage((HttpStatusCode)status)
+        {
+            Content = new StringContent(wire.GetProperty("raw").GetString()!, System.Text.Encoding.UTF8,
+                wire.GetProperty("media").GetString()!)
+        };
+        if (wire.GetProperty("retry").GetString() is { } retry) response.Headers.Add("Retry-After", retry);
+        var problem = await HttpSyncChannel.ReadProblemAsync(response, default);
+        Check(problem.Status == status, "problem status mismatch");
+        seen.Add(status);
+    }
+    Check(seen.SetEquals([400,403,409,410,429,503]), "missing HTTP response");
+    Console.WriteLine("PASS production Problem decoder");
+    return;
+}
 var settings = JsonSerializer.Deserialize<Settings>(await Console.In.ReadLineAsync()
     ?? throw new InvalidOperationException("Missing test context."), options)!;
 var loopback = new Uri(settings.Origin);
@@ -37,7 +59,8 @@ if (args is ["resume-recovery", var resumePath])
     Console.WriteLine("PASS recovery ciphertext replay");
     return;
 }
-if (args is [var phase, var pagePath] && phase is "stage-receive" or "ack-then-exit" or "resume-receive")
+if (args is [var phase, var pagePath] && phase is "stage-receive" or "ack-then-exit" or "resume-receive" or "expired-receive"
+    or "bad-problem" or "unknown-code" or "blocked-403" or "blocked-503")
 {
     var fixtureKey = Convert.FromBase64String(settings.FixtureEpochKey ?? throw new InvalidOperationException("Missing fixture key."));
     try
@@ -54,6 +77,25 @@ if (args is [var phase, var pagePath] && phase is "stage-receive" or "ack-then-e
         }
         Check(receiver.SingleValue(settings.RecoveryRecord) == "synthetic-crash-recovery", "reopened recovery note");
         var pendingAck = journal.ReadPendingAcknowledgement() ?? throw new InvalidDataException("Missing durable ACK.");
+        if (phase is "bad-problem" or "unknown-code" or "blocked-403" or "blocked-503")
+        {
+            try { await receiver.Exchange(); throw new InvalidOperationException("Unverified ACK accepted"); }
+            catch (InvalidDataException) when (phase is "bad-problem" or "unknown-code") { }
+            catch (HttpRequestException e) when (phase == "blocked-" + (int?)e.StatusCode ||
+                (phase == "unknown-code" && e.StatusCode == HttpStatusCode.Gone)) { }
+            Check(journal.ReadPendingAcknowledgement() == pendingAck, "unconfirmed ACK changed");
+            Console.WriteLine("PASS pending preserved");
+            return;
+        }
+        if (phase == "expired-receive")
+        {
+            var replay = await receiver.Exchange();
+            Check(replay.Read == 1 && journal.ReadPendingAcknowledgement() is null &&
+                receiver.HeadCount(settings.RecoveryRecord) == 1, "expired ACK must reopen a deduplicated window");
+            Check((await receiver.Exchange()).Read == 0, "fresh ACK did not advance");
+            Console.WriteLine("PASS expired cursor recovered");
+            return;
+        }
         await receiver.SendAcknowledgement(pendingAck);
         if (phase == "ack-then-exit")
             Environment.Exit(43); // The API committed the ACK. The local receipt has not been consumed.
@@ -147,7 +189,7 @@ sealed class Client(Uri endpoint, Guid vault, Guid device, string token, byte[] 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(clear, json);
         try
         {
-            var frame = SyncEnvelope.Encrypt(key, new(vault, record, revision, 1), bytes, writer);
+            var frame = SyncEnvelope.Encrypt(key, new(vault, record, revision, 1), bytes, writer.Reserve());
             var wire = new Wire(Guid.NewGuid(), record, revision, parents, 1,
                 B64([1, .. frame.Nonce, .. frame.Tag, .. frame.Ciphertext]));
             journal.CommitLocal(wire);

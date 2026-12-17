@@ -162,3 +162,11 @@ SP056_DYNAMODB_LOCAL=http://127.0.0.1:18756 python3 -B scripts/native/hpke-insta
 ```
 
 Вернуть только `android.bin` на Windows в `$d`. Проверить его командой `dotnet run --project $interop -c Release -- --packaged "$pwd/native/hpke/win-x64" $vector "$d/verified.bin" "$d/android.bin"`. Зафиксировать SHA, ABI, версию ОС, результаты обеих сторон и название этапа при любом отказе. Не включать в отчёт vault, содержимое SecureStorage, токены или секретные журналы.
+
+## Границы доказательств · дополнение этапа 5
+
+[Исторический packaged-only CI](https://github.com/ARCHBOTIK/operatsyonnie-systemi/actions/runs/49052174888) относится к 560c6bd. В нём пропущены весь job windows с пересборкой OpenSSL и локальными проверками DynamoDB, а также шаг пересборки Android ELF. Использование поставленных библиотек проверялось отдельно. Android x86_64 API 36 выполнял HPKE и сценарии процессов через Debug instrumentation. Штатный Release проверяли по содержимому APK, установке, запуску Activity и наличию процесса через пять секунд. Работа всей цепочки после trimming остаётся открытой.
+
+MAUI SecureStorage на Android применяет Apply. Последующий пустой Commit ждёт предыдущие записи, а повторное чтение может вернуть данные из памяти процесса. Даже успешные результаты обоих действий не подтверждают запись предыдущего значения при дисковой ошибке. Проверки холодного старта и сбоя диска различаются. См. [Android Editor](https://developer.android.com/reference/android/content/SharedPreferences.Editor#commit()) и [реализацию MAUI](https://github.com/dotnet/maui/blob/10.0.41/src/Essentials/src/SecureStorage/SecureStorage.android.cs). Дополнение не устраняет платформенный риск.
+
+Результаты исправлений и контрольной пересборки с SOURCE_DATE_EPOCH приведены в [отчёте этапа 5](SP-056-remediation-report.md).

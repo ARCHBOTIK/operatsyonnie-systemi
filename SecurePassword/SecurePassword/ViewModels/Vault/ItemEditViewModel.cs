@@ -13,6 +13,7 @@ namespace SecurePassword.ViewModels.Vault;
 /// </summary>
 public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
 {
+    private Guid? _displayedRevision;
     private readonly SecureRepository<PasswordEntry> _passwordRepo;
     private readonly SecureRepository<CardEntry> _cardRepo;
     private readonly SecureRepository<NoteEntry> _noteRepo;
@@ -279,6 +280,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 var p = _passwordRepo.GetItemById(id);
                 if (p is not null)
                 {
+                    _displayedRevision = p.Sync?.Revision;
                     PasswordTitle = p.Title;
                     Login = p.Login;
                     Password = p.Password;
@@ -291,6 +293,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 var c = _cardRepo.GetItemById(id);
                 if (c is not null)
                 {
+                    _displayedRevision = c.Sync?.Revision;
                     CardTitle = c.Title;
                     CardNumber = FormatCardNumberForInput(c.CardNumber);
                     CardHolder = c.CardHolder;
@@ -305,6 +308,7 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 var n = _noteRepo.GetItemById(id);
                 if (n is not null)
                 {
+                    _displayedRevision = n.Sync?.Revision;
                     NoteTitle = n.Title;
                     NoteContent = n.Content;
                     SetDue(new(n.SecretDueDate,n.SecretReminderDays));
@@ -502,12 +506,11 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _passwordRepo.UpdateAndSave(entry);
+            _passwordRepo.UpdateAndSave(entry, _displayedRevision);
         }
         else
         {
-            var all = _passwordRepo.getAll().ToList();
-            int newId = all.Count > 0 ? all.Max(x => x.Id) + 1 : 1;
+            int newId = _passwordRepo.NextId();
             var entry = new PasswordEntry
             {
                 Id = newId,
@@ -550,12 +553,11 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _cardRepo.UpdateAndSave(entry);
+            _cardRepo.UpdateAndSave(entry, _displayedRevision);
         }
         else
         {
-            var all = _cardRepo.getAll().ToList();
-            int newId = all.Count > 0 ? all.Max(x => x.Id) + 1 : 1;
+            int newId = _cardRepo.NextId();
             var entry = new CardEntry
             {
                 Id = newId,
@@ -593,12 +595,11 @@ public sealed class ItemEditViewModel : BaseViewModel, ISensitiveViewModel
                 SecretReminderDays = due.LeadDays,
                 UpdatedAt = DateTime.UtcNow
             };
-            _noteRepo.UpdateAndSave(entry);
+            _noteRepo.UpdateAndSave(entry, _displayedRevision);
         }
         else
         {
-            var all = _noteRepo.getAll().ToList();
-            int newId = all.Count > 0 ? all.Max(x => x.Id) + 1 : 1;
+            int newId = _noteRepo.NextId();
             var entry = new NoteEntry
             {
                 Id = newId,

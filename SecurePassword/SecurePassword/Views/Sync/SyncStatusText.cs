@@ -15,6 +15,10 @@ internal sealed record SyncStatusText(string Headline, string NextStep, string? 
         var (headline, next, code, retry) = (s.Phase, s.Reason) switch
         {
             (Phase.Conflict, _) => ("Нужен выбор версии", "Откройте конфликт и сравните версии.", "CONFLICT", false),
+            (Phase.Blocked, "rotation") => ("Смена ключа", "Проверьте ротацию в подключении устройств. Очередь прежней эпохи сохранена.", "ROTATION", false),
+            (Phase.Blocked, "nonce") => ("Резервирование остановлено", "Проверьте службу nonce. При неопределённом результате нужна новая эпоха.", "NONCE", false),
+            (Phase.Blocked, "denied") => ("Устройству отказано в доступе", "Возможны отзыв устройства или смена ключа. Проверьте доступ у владельца.", "DENIED", false),
+            (Phase.Blocked, "policy") => ("Обмен приостановлен", "Проверьте доступность разрешённой сети и режим энергосбережения.", "POLICY", false),
             (Phase.Unauthorized, _) => ("Доступ не подтверждён", "Войдите снова или проверьте доступ устройства.", "ACCESS", false),
             (Phase.Blocked, "tls") => ("Не удалось проверить сервер", "Проверьте адрес и сертификат. Не отключайте проверку.", "TLS", false),
             (Phase.Blocked, _) => ("Синхронизация заблокирована", "Проверьте настройки и совместимость.", "BLOCKED", false),

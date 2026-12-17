@@ -86,7 +86,7 @@ internal sealed class ConflictReviewPage : ContentPage
                 rows.Add(choose);
             }
         }
-        if (current.Length > 1 && current.All(v => !v.Deleted)) AddMergeControls(snapshot,current);
+        if (current.Length > 1 && current.All(v => !v.Deleted && ConflictReview.Fields(snapshot.Kind).All(v.ProvidedFields.Contains))) AddMergeControls(snapshot,current);
     }
 
     private void AddMergeControls(ReviewSnapshot snapshot, RedactedVersion[] versions)
@@ -173,6 +173,7 @@ internal sealed class ConflictReviewPage : ContentPage
         RecordField.Title => "Название", RecordField.Login => "Логин", RecordField.Password => "Пароль",
         RecordField.Website => "Сайт", RecordField.CardNumber => "Номер карты",
         RecordField.Cardholder => "Владелец карты", RecordField.Expiry => "Срок действия",
+        RecordField.BankName => "Банк", RecordField.SecretSchedule => "Дата и напоминание",
         RecordField.SecurityCode => "Код карты", RecordField.Note => "Заметка", _ => "Поле"
     };
 }

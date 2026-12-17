@@ -17,6 +17,17 @@ internal sealed class SyncWakeGate(TimeProvider? timeProvider = null)
     private WakeLease? current;
     private bool canApply;
 
+    internal TimeSpan AutomaticDelay
+    {
+        get
+        {
+            lock (gate)
+                return lastAutomaticStart is long prev
+                    ? TimeSpan.FromTicks(Math.Max(0, (AutomaticInterval - clock.GetElapsedTime(prev)).Ticks))
+                    : TimeSpan.Zero;
+        }
+    }
+
     // All origins including Manual use this gate; SP-017's durable retry policy still
     // controls whether queued operations are due. There is deliberately no timer.
     internal WakeLease? TryStart(WakeOrigin reason, WakeContext state)

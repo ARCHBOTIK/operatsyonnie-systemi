@@ -39,12 +39,14 @@ internal sealed record CredentialChallenge(string Origin, Guid Vault, Guid Devic
 internal sealed record CredentialProof(string Origin, Guid Vault, Guid Device, uint Epoch, Guid RequestId,
     string TokenHash, Guid ChallengeId, string Challenge, long ExpiresAt, string Token, string Signature);
 internal sealed record CredentialAccepted(Guid Device, Guid Vault, uint Epoch, string[] Rights, long ExpiresAt);
+internal sealed class EnrollmentExpiredException : Exception { }
 internal sealed record ProtectedEnrollmentState(Guid RequestId, Guid Device, uint Epoch, string Packet,
     string EnrollmentToken, Guid EnrollmentIdempotency, Guid? EnrollmentId, string CandidateToken,
     Guid CredentialRequestId, string? ActiveToken = null, CredentialAccepted? Credential = null)
 {
     public string? EpochKey { get; init; }
     public bool ReceiptConfirmed { get; init; }
+    public bool ExpiredWithoutGrant { get; init; }
     public long ChallengeExpiresAt { get; init; }
     public string? TrustBinding { get; init; }
     public SyncBootstrapProfile? ActiveProfile { get; init; }
@@ -242,6 +244,41 @@ internal sealed class DeviceEnrollmentWorkflow(HttpClient http, string clientVer
     }
     internal static string Sign(ECDsa key, params string[] fields) => Base64Url.EncodeToString(key.SignData(
         Encoding.ASCII.GetBytes(string.Join('\n', fields)), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    internal async Task<bool> FinishExpiredAsync(SyncBootstrapProfile profile, Func<Task<bool>> confirm,
+        Func<Task> removeIdentity, Func<Task> removeEnrollment, CancellationToken ct)
+    {
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var lease = generation() ?? throw new InvalidOperationException("Vault is locked.");
+            var saved = await readState().ConfigureAwait(false) ?? throw new InvalidDataException();
+            var state = JsonSerializer.Deserialize(saved, EnrollmentJson.Default.ProtectedEnrollmentState)
+                ?? throw new InvalidDataException();
+            if (!state.ExpiredWithoutGrant || !state.NeedsDeviceReceipt || !state.ReceiptConfirmed ||
+                state.TrustBinding != TrustBinding(profile) || state.EpochKey is not null ||
+                state.Credential is not null || state.ActiveToken is not null || profile.Role == "owner")
+                throw new InvalidDataException();
+            var identity = await readIdentity().ConfigureAwait(false);
+            if (identity is not null) ValidateState(state, await Identity(profile, lease, ct).ConfigureAwait(false), profile);
+            Check(lease, ct);
+            if (!await confirm().ConfigureAwait(false)) return false;
+            if (await readState().ConfigureAwait(false) != saved || await readIdentity().ConfigureAwait(false) != identity)
+                throw new InvalidDataException();
+            Check(lease, ct);
+            // Keep the terminal marker until the identity is gone. An interrupted
+            // cleanup can be explicitly resumed even if identity is already absent.
+            if (identity is not null) await removeIdentity().ConfigureAwait(false);
+            if (await readIdentity().ConfigureAwait(false) is not null || await readState().ConfigureAwait(false) != saved)
+                throw new InvalidDataException();
+            Check(lease, ct);
+            await removeEnrollment().ConfigureAwait(false);
+            if (await readState().ConfigureAwait(false) is not null) throw new InvalidDataException();
+            Check(lease, ct);
+            return true;
+        }
+        finally { gate.Release(); }
+    }
+
     internal async Task<CredentialAccepted> EnrollAsync(SyncBootstrapProfile profile, CancellationToken ct)
     {
         await gate.WaitAsync(ct).ConfigureAwait(false);
@@ -253,6 +290,7 @@ internal sealed class DeviceEnrollmentWorkflow(HttpClient http, string clientVer
             var existing = await readState().ConfigureAwait(false);
             Check(lease, ct);
             var recovery = existing is null ? null : JsonSerializer.Deserialize(existing, EnrollmentJson.Default.ProtectedEnrollmentState);
+            if (recovery?.ExpiredWithoutGrant == true) throw new EnrollmentExpiredException();
             if (recovery is { ReceiptConfirmed: true, EpochKey: not null })
             {
                 ValidateState(recovery, local, profile);
@@ -347,11 +385,19 @@ internal sealed class DeviceEnrollmentWorkflow(HttpClient http, string clientVer
     {
         if(state.NeedsDeviceReceipt)
         {
-        var enrolled = await Send<EnrollDeviceResult>(p, $"vaults/{p.Vault:D}/devices", new EnrollDeviceBody(state.Device, publicKey),
-            state.EnrollmentToken, lease, ct, state.EnrollmentIdempotency).ConfigureAwait(false);
-        if (enrolled.DeviceId != state.Device || enrolled.EnrollmentId == Guid.Empty ||
-            (state.EnrollmentId is not null && state.EnrollmentId != enrolled.EnrollmentId)) throw new InvalidDataException("Enrollment identity changed.");
-        state = state with { EnrollmentId = enrolled.EnrollmentId };
+            EnrollDeviceResult enrolled;
+            try
+            {
+                enrolled = await Send<EnrollDeviceResult>(p, $"vaults/{p.Vault:D}/devices", new EnrollDeviceBody(state.Device, publicKey),
+                    state.EnrollmentToken, lease, ct, state.EnrollmentIdempotency).ConfigureAwait(false);
+            }
+            catch (EnrollmentExpiredException)
+            {
+                await Save(state with { ExpiredWithoutGrant = true, EpochKey = null }, lease, ct).ConfigureAwait(false);
+                throw;
+            }
+            if (enrolled.DeviceId != state.Device || enrolled.EnrollmentId == Guid.Empty) throw new InvalidDataException("Enrollment identity changed.");
+            state = state with { EnrollmentId = enrolled.EnrollmentId };
         }
         // A restart never trusts the cached expiry/rights as current authorization.
         if (state.ChallengeExpiresAt > 0 && state.ChallengeExpiresAt <= Now &&
@@ -404,7 +450,10 @@ internal sealed class DeviceEnrollmentWorkflow(HttpClient http, string clientVer
         if (idempotency is not null) request.Headers.Add("Idempotency-Key", idempotency.Value.ToString("D"));
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
         Check(lease, ct);
-        if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Created)) throw new PairingHttpException(response.StatusCode);
+        if (response.StatusCode == HttpStatusCode.Gone && body is EnrollDeviceBody && idempotency is not null &&
+            (await HttpSyncChannel.ReadProblemAsync(response, timeout.Token).ConfigureAwait(false)).Code == "enrollment_expired")
+            throw new EnrollmentExpiredException();
+        if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Created)) throw await PairingHttpException.FromAsync(response,timeout.Token).ConfigureAwait(false);
         // Existing bounded JSON parser expects 200; 201 has the identical bounded representation.
         response.StatusCode = HttpStatusCode.OK;
         using var json = await SyncServerProbe.ReadBoundedJsonAsync(response, timeout.Token).ConfigureAwait(false);

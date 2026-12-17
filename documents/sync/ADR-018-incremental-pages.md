@@ -31,3 +31,7 @@ HTTP. Real integration still needs streaming limits and authentication in
 the server adapter, persistent cursor/window and distributed rate-limit
 policy, expiry/retention, schema and epoch negotiation, verification of
 causal/version rules from SP-013/015/016, and source-linked native UI work.
+
+## SP-056 clarification, 2026-12-13
+
+After a local page commit, replay the exact pending ACK before requesting another page. Only 204 confirms delivery. An authenticated 410 with a bounded application/problem+json body, matching status, about:blank and cursor_expired invalidates that cursor only. Discard its pending request and fetch a fresh page without a cursor from the server's durable applied position. A repeated revision remains subject to journal deduplication. No local watermark advances on expiry. Any unverified error retains the pending request. If the response to a committed ACK was lost, replay uses the same durable receipt even across a server restart.

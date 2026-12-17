@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../SecurePassword/SyncStorage/SyncStorage.csproj" />
+    <Compile Include="../../SecurePassword/SecurePassword/Views/Devices/DeviceAccess.cs" Link="DeviceAccess.cs" />
     <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/DevicePairingClient.cs" Link="DevicePairingClient.cs" />
     <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/DevicePairingWorkflow.cs" Link="DevicePairingWorkflow.cs" />
     <Compile Include="../../SecurePassword/SecurePassword/Views/Sync/DeviceEnrollmentWorkflow.cs" Link="DeviceEnrollmentWorkflow.cs" />

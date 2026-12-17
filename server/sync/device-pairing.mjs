@@ -70,7 +70,7 @@ function prepareRequests(db,version) {
   return {
     find:id=>byId.get(id),
     prune:db.prepare(`DELETE FROM ${table} WHERE expires<=?`),
-    count:db.prepare(`SELECT COUNT(*) AS n FROM ${table}`),
+    count:db.prepare(`SELECT COUNT(*) AS n,MIN(expires) AS first FROM ${table}`),
     insert(body,instant) {
       const values=[body.requestId,body.origin,body.vault,body.publicKey,randomBytes(32).toString('base64url'),instant+ttl];
       if (bound) values.push(body.recipientKey);
@@ -139,7 +139,11 @@ export function prepareDevicePairing(db,{origin,owners},tx,observeClock,activeOw
           ? challenge(row,version) : denied();
         legacy.prune.run(instant);
         bound.prune.run(instant);
-        if (legacy.count.get().n+bound.count.get().n>=maxPending) return new SyncProblem(429,'rate_limited');
+        const v1=legacy.count.get(),v2=bound.count.get();
+        if (v1.n+v2.n>=maxPending) {
+          const first=Math.min(v1.first??Infinity,v2.first??Infinity);
+          return new SyncProblem(429,'rate_limited',Math.ceil((first-instant)/1000));
+        }
         requests.insert(body,instant);
         return challenge(requests.find(body.requestId),version);
       }

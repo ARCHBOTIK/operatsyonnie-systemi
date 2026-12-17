@@ -65,6 +65,9 @@ public sealed class VaultViewModel : BaseViewModel, ISensitiveViewModel
         _logger = logger;
 
         _vaultSession.StateChanged += OnSessionStateChanged;
+        _passwordRepository.Projected += OnProjected;
+        _cardRepository.Projected += OnProjected;
+        _noteRepository.Projected += OnProjected;
 
         LoadVaultCommand = new AsyncRelayCommand(LoadVaultAsync);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
@@ -558,6 +561,11 @@ public sealed class VaultViewModel : BaseViewModel, ISensitiveViewModel
         }
     }
 
+    private void OnProjected() => MainThread.BeginInvokeOnMainThread(() =>
+    {
+        if (!_disposed && _vaultSession.IsAuthenticated) _ = LoadVaultAsync();
+    });
+
     private void OnSessionStateChanged()
     {
         try
@@ -605,6 +613,9 @@ public sealed class VaultViewModel : BaseViewModel, ISensitiveViewModel
         _disposed = true;
 
         _vaultSession.StateChanged -= OnSessionStateChanged;
+        _passwordRepository.Projected -= OnProjected;
+        _cardRepository.Projected -= OnProjected;
+        _noteRepository.Projected -= OnProjected;
         ClearSensitiveData();
 
         base.Dispose();

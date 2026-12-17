@@ -100,7 +100,46 @@ public sealed class HttpSyncChannelTests : IDisposable
     }
 
     [Theory]
+    [InlineData(410, "application/json", "cursor_expired")]
+    [InlineData(410, "application/problem+json", "invalid_cursor")]
+    [InlineData(403, "application/problem+json", "cursor_expired")]
+    [InlineData(503, "application/problem+json", "cursor_expired")]
+    public async Task UnverifiedExpiryPreservesPendingAck(int status, string media, string code)
+    {
+        var journal = Open();
+        var pending = journal.CommitPull(new(1, [], "saved", false), _ => { });
+        var body = JsonSerializer.Serialize(new { type = "about:blank", status = 410, code });
+        using var channel = Channel((_, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status)
+            { Content = new StringContent(body, Encoding.UTF8, media) }));
+        var exchange = new SyncExchange(journal, channel, _ => { });
+        if (media == "application/json")
+            await Assert.ThrowsAsync<InvalidDataException>(() => exchange.RunAsync());
+        else
+            await Assert.ThrowsAsync<HttpRequestException>(() => exchange.RunAsync());
+        Assert.Equal(pending, Open().ReadPendingAcknowledgement());
+    }
+
+    [Theory]
+    [InlineData("\"requestId\":null")]
+    [InlineData("\"requestId\":\"invalid\"")]
+    [InlineData("\"title\":null")]
+    [InlineData("\"title\":\"unknown\"")]
+    [InlineData("\"extra\":1")]
+    [InlineData("\"status\":410")]
+    [InlineData("\"code\":\"cursor_expired\"")]
+    public async Task CorruptExpiryCannotClearJournal(string field)
+    {
+        var journal = Open();
+        var pending = journal.CommitPull(new(1, [], "saved", false), _ => { });
+        var body = "{\"type\":\"about:blank\",\"status\":410,\"code\":\"cursor_expired\"," + field + "}";
+        using var channel = Channel((_, _) => Task.FromResult(Text(body, HttpStatusCode.Gone)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => new SyncExchange(journal, channel, _ => { }).RunAsync());
+        Assert.Equal(pending, Open().ReadPendingAcknowledgement());
+    }
+
+    [Theory]
     [InlineData(204, "", true)]
+    [InlineData(410, "{\"type\":\"about:blank\",\"status\":410,\"code\":\"cursor_expired\",\"requestId\":\"00000000-0000-4000-8000-000000000001\"}", false)]
     [InlineData(410, "{\"type\":\"about:blank\",\"status\":410,\"code\":\"cursor_expired\",\"title\":\"cursor_expired\"}", false)]
     public async Task AcknowledgementsUseTheDurableIdAndCursor(int status, string body, bool committed)
     {
@@ -131,6 +170,29 @@ public sealed class HttpSyncChannelTests : IDisposable
             (HttpStatusCode)status)));
         await Assert.ThrowsAsync<HttpRequestException>(() => new SyncExchange(journal, channel, _ => { }).RunAsync());
         Assert.Equal(pending, Open().ReadPendingAcknowledgement());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1, 2")]
+    [InlineData("bad")]
+    public async Task ThrottlingRequiresSinglePositiveSeconds(string? delay)
+    {
+        using var response = Text("{\"type\":\"about:blank\",\"status\":429,\"code\":\"rate_limited\"}", HttpStatusCode.TooManyRequests);
+        if (delay is not null) response.Headers.TryAddWithoutValidation("Retry-After", delay);
+        await Assert.ThrowsAsync<InvalidDataException>(() => HttpSyncChannel.ReadProblemAsync(response, default));
+    }
+
+    [Fact]
+    public async Task EnrollmentThrottlePreservesServerDelay()
+    {
+        using var response = Text("{\"type\":\"about:blank\",\"status\":429,\"code\":\"rate_limited\"}", HttpStatusCode.TooManyRequests);
+        response.Headers.Add("Retry-After", "55");
+        var earliest = DateTimeOffset.UtcNow.AddSeconds(55);
+        var failure = await Views.Sync.PairingHttpException.FromAsync(response, default);
+        Assert.True(Assert.IsType<DateTimeOffset>(failure.Data["RetryAfter"]) >= earliest);
     }
 
     [Fact]
@@ -164,7 +226,8 @@ public sealed class HttpSyncChannelTests : IDisposable
     private static SyncRevision Revision() => new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), [], 1, "YQ");
     private static HttpResponseMessage Reply<T>(T value) => Text(JsonSerializer.Serialize(value, Json));
     private static HttpResponseMessage Text(string body, HttpStatusCode status = HttpStatusCode.OK) =>
-        new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        new(status) { Content = new StringContent(body, Encoding.UTF8,
+            (int)status >= 400 ? "application/problem+json" : "application/json") };
     private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => send(request, ct);

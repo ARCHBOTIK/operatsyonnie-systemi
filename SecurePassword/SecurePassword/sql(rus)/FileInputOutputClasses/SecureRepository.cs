@@ -5,12 +5,15 @@ using System.Text.Json;
 
 namespace SecurePassword;
 
-public class SecureRepository<T> where T : IHasID
+public class SecureRepository<T> where T : class, IHasID, new()
 {
     private readonly object _gate = new();
     private readonly string _fileName;
     private readonly keyManager _keyManager;
     private List<T> _items;
+    internal bool TrackChanges { get; set; }
+    internal event Action? LocalChanged;
+    internal event Action? Projected;
     private bool _isLoaded;
     private int _loadedKeyVersion = -1;
 
@@ -40,7 +43,8 @@ public class SecureRepository<T> where T : IHasID
         try
         {
             byte[] plaintext = EncryptionFunctions.DecryptData(dek, fileBytes);
-            _items = JsonSerializer.Deserialize<List<T>>(plaintext) ?? [];
+            try { _items = JsonSerializer.Deserialize<List<T>>(plaintext) ?? []; }
+            finally { CryptographicOperations.ZeroMemory(plaintext); }
         }
         catch (CryptographicException)
         {
@@ -86,13 +90,18 @@ public class SecureRepository<T> where T : IHasID
         }
     }
 
-    private void Write(List<T> items)
+    private void Write(List<T> items, Action? guard = null)
     {
         byte[] plaintext = JsonSerializer.SerializeToUtf8Bytes(items);
         try
         {
             byte[] encryptedData = EncryptionFunctions.EncryptData(_keyManager.GetDEK(), plaintext);
-            FileWorker.writeFile(encryptedData, _fileName);
+            FileWorker.WriteFileAtomically(encryptedData, _fileName, () =>
+            {
+                guard?.Invoke();
+                if (!_keyManager.IsDekLoaded() || _keyManager.KeyVersion != _loadedKeyVersion)
+                    throw new InvalidOperationException("Vault session changed during commit.");
+            });
         }
         finally
         {
@@ -103,13 +112,13 @@ public class SecureRepository<T> where T : IHasID
     public T? GetItemById(int id)
     {
         lock (_gate)
-            return !EnsureLoaded() ? default : _items.FirstOrDefault(x => x.Id == id);
+            return !EnsureLoaded() ? default : _items.FirstOrDefault(x => x.Id == id && x.Sync?.Deleted != true);
     }
 
     public IEnumerable<T> getAll()
     {
         lock (_gate)
-            return !EnsureLoaded() ? [] : _items.ToArray();
+            return !EnsureLoaded() ? [] : _items.Where(x => x.Sync?.Deleted != true).ToArray();
     }
 
     public void Add(T newItem)
@@ -141,17 +150,103 @@ public class SecureRepository<T> where T : IHasID
 
     internal void AddAndSave(T item) => Commit(items =>
     {
+        item.Sync = TrackChanges ? new(Guid.NewGuid(), Guid.NewGuid(), null, false, true) : null;
         AddTo(items, item);
         return true;
     });
 
-    internal void UpdateAndSave(T item) => Commit(items =>
+    internal int NextId()
     {
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            return checked(_items.Select(x => x.Id).DefaultIfEmpty().Max() + 1);
+        }
+    }
+
+    private VaultRevision? Edit(T current, bool deleted, Guid? expected)
+    {
+        if (current.Sync?.Deleted == true || expected != current.Sync?.Revision)
+            throw new InvalidOperationException("The displayed version changed.");
+        if (!TrackChanges && current.Sync is null) return null;
+        var old = current.Sync;
+        return new(old?.Record ?? Guid.NewGuid(), Guid.NewGuid(),
+            old is { Dirty: true } ? old.Parent : old?.Revision, deleted, true)
+        {
+            Superseded = old is { Dirty: true } ? [old.Revision, .. old.Superseded ?? []] : null
+        };
+    }
+
+    internal void UpdateAndSave(T item, Guid? expected = null) => Commit(items =>
+    {
+        var current = items.FirstOrDefault(x => x.Id == item.Id) ?? throw new KeyNotFoundException();
+        item.Sync = Edit(current, false, expected);
         UpdateIn(items, item);
         return true;
     });
 
-    internal bool RemoveAndSave(int id) => Commit(items => RemoveFrom(items, id));
+    internal bool RemoveAndSave(int id, Guid? expected = null) => Commit(items =>
+    {
+        var current = items.FirstOrDefault(x => x.Id == id);
+        if (current is null) return false;
+        var stamp = Edit(current, true, expected);
+        items.Remove(current);
+        if (stamp is not null) items.Add(new T { Id = id, Sync = stamp });
+        return true;
+    });
+
+    internal T[] Tracked()
+    {
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            return _items.Where(x => x.Sync is not null).ToArray();
+        }
+    }
+
+    // No network under this lock. The journal write must precede clearing dirty.
+    // On interruption the same revision ID proves whether sealing already won.
+    internal bool MarkSealed(VaultRevision stamp, Action commit, Action guard)
+    {
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            var item = _items.SingleOrDefault(x => x.Sync == stamp);
+            if (item is null) return false;
+            commit();
+            item.Sync = stamp with { Dirty = false, Superseded = null };
+            try { Write(_items, guard); }
+            catch { item.Sync = stamp; throw; }
+            return true;
+        }
+    }
+
+    internal bool ApplyProjection(IReadOnlyList<T> rows, Action requireCurrent)
+    {
+        lock (_gate)
+        {
+            EnsureUnlocked();
+            var staged = new List<T>(_items);
+            int next = staged.Select(x => x.Id).DefaultIfEmpty().Max();
+            bool changed = false;
+            foreach (var row in rows)
+            {
+                var old = staged.SingleOrDefault(x => x.Sync?.Record == row.Sync!.Record);
+                if (old?.Sync?.Dirty == true) return false;
+                if (old?.Sync?.Revision == row.Sync!.Revision) continue;
+                row.Id = old?.Id ?? checked(++next);
+                if (old is not null) staged.Remove(old);
+                staged.Add(row);
+                changed = true;
+            }
+            if (!changed) return true;
+            requireCurrent();
+            Write(staged, requireCurrent);
+            _items = staged;
+        }
+        Projected?.Invoke();
+        return true;
+    }
 
     private bool Commit(Func<List<T>, bool> change)
     {
@@ -164,8 +259,9 @@ public class SecureRepository<T> where T : IHasID
 
             Write(staged);
             _items = staged;
-            return true;
         }
+        LocalChanged?.Invoke();
+        return true;
     }
 
     private static void AddTo(List<T> items, T item)

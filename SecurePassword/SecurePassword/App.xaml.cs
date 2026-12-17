@@ -21,6 +21,8 @@ public partial class App : Application
         _vaultSession = vaultSession ?? throw new ArgumentNullException(nameof(vaultSession));
     }
 
+    internal Views.Sync.VaultSyncRuntime? SyncRuntime { get; private set; }
+
     protected override Window CreateWindow(IActivationState? activationState)
     {
         var window = new Window(_rootNavigator.GetInitialRoot())
@@ -29,6 +31,14 @@ public partial class App : Application
         };
 
         _rootNavigator.AttachWindow(window);
+#if SP057_ACCEPTANCE && (ANDROID || WINDOWS)
+        var services = IPlatformApplication.Current!.Services;
+        SyncRuntime = new(window, _vaultSession, services.GetRequiredService<keyManager>(),
+            services.GetRequiredService<SecureRepository<PasswordEntry>>(),
+            services.GetRequiredService<SecureRepository<CardEntry>>(),
+            services.GetRequiredService<SecureRepository<NoteEntry>>());
+        window.Destroying += (_, _) => { SyncRuntime?.Dispose(); SyncRuntime = null; };
+#endif
 
         window.Activated += (_, _) => _vaultSession.RecordActivity();
         window.Resumed += (_, _) => _vaultSession.RecordActivity();

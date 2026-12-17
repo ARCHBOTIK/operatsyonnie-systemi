@@ -9,6 +9,7 @@ internal sealed class SyncWakeEvents : IDisposable
     private readonly Action invalidate;
     private volatile bool foreground;
     private int disposed;
+    internal bool Foreground => foreground;
 
     internal SyncWakeEvents(Window window, Action<WakeOrigin> request, Action invalidate)
     {

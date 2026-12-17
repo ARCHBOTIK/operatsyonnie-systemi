@@ -26,6 +26,7 @@
 
         <ScrollView Grid.Row="1" Padding="16,12,16,24">
             <VerticalStackLayout Spacing="16" MaximumWidthRequest="520" HorizontalOptions="Center">
+                <Label IsVisible="{Binding HasRecurringStatus}" Text="{Binding RecurringStatus}" Style="{StaticResource HintLabelStyle}" />
                 <Border Style="{StaticResource GlassCardStyle}">
                     <VerticalStackLayout Spacing="5">
                         <Label Text="Передать защищённое хранилище" Style="{StaticResource SectionHeaderStyle}" />

@@ -45,6 +45,20 @@ test('writer registration CAS gives concurrent requests distinct slots; exact re
   assert.equal(await f.a.registerWriter(f.binding,f.device,requests[0]),slots[0]);
   await assert.rejects(f.a.registerWriter(f.binding,randomUUID(),requests[0]));
 });
+test('profile N exhausts 256 slots without recycling a revoked writer',async()=>{
+  const {a,binding,device}=await setup(),second=randomUUID(),last=randomUUID();
+  assert.equal(await a.registerWriter(binding,device,randomUUID()),1);
+  await a.advance({...binding,writer:1},device,0);
+  await a.revokeDevice(binding,device);
+  for(let i=2;i<256;i++)assert.equal(await a.registerWriter(binding,second,randomUUID()),i);
+  assert.equal(await a.registerWriter(binding,second,last),256);
+  for(const writer of [0,257])await assert.rejects(a.advance({...binding,writer},second,0));
+  await a.advance({...binding,writer:256},second,0);
+  await assert.rejects(a.registerWriter(binding,second,randomUUID()));
+  assert.equal(await a.registerWriter(binding,second,last),256);
+  await assert.rejects(a.advance({...binding,writer:256},second,0));
+  await a.advance({...binding,writer:256},second,1);
+});
 test('cloned writers and concurrent reservations cannot both advance the same counter',async()=>{
   const f=await setup(),writer=await f.a.registerWriter(f.binding,f.device,randomUUID());
   const binding={...f.binding,writer};

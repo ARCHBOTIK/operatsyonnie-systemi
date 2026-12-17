@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -26,7 +27,7 @@ internal static class StageFourProbe
         }
         catch (Exception e)
         {
-            File.WriteAllText(Path.Combine(Root, "failure.txt"), e.GetType().Name + " " + e.StackTrace);
+            File.WriteAllText(Path.Combine(Root, "failure.txt"), NativeHpkeInterop.InstalledChecks.Step + " " + e.GetType().Name + " " + e.StackTrace);
             Environment.Exit(1);
         }
     }
@@ -41,11 +42,30 @@ def main():
     tests.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="sp056-", dir=tests))
     print(work, flush=True)
-    source = subprocess.check_output(["git", "archive", "--format=zip", "HEAD",
-                                      "SecurePassword/SecurePassword", "SecurePassword/SyncStorage",
-                                      "native/hpke/win-x64"], cwd=ROOT)
-    with zipfile.ZipFile(io.BytesIO(source)) as files:
-        files.extractall(work)
+    roots = ("SecurePassword/SecurePassword", "SecurePassword/SyncStorage", "native/hpke/win-x64")
+    snapshot = len(sys.argv) == 3 and sys.argv[1] == "--snapshot"
+    if snapshot:
+        # A standalone source snapshot has no .git. Never copy bin, obj or test data.
+        with zipfile.ZipFile(sys.argv[2]) as files:
+            for name in files.namelist():
+                if name.startswith(tuple(r + "/" for r in roots)):
+                    if (ROOT / name).read_bytes() != files.read(name):
+                        raise RuntimeError("Snapshot mismatch: " + name)
+                    files.extract(name, work)
+    else:
+        source = subprocess.check_output(["git", "archive", "--format=zip", "HEAD", *roots], cwd=ROOT)
+        with zipfile.ZipFile(io.BytesIO(source)) as files:
+            files.extractall(work)
+    if sys.argv[1:] == ["--working-tree"]:
+        # An uncommitted acceptance build may overlay only app/library sources.
+        paths = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others",
+                                         "--exclude-standard", "--", "SecurePassword/SecurePassword",
+                                         "SecurePassword/SyncStorage"], cwd=ROOT).decode().split("\0")
+        for name in paths:
+            if name and Path(name).suffix in {".cs", ".csproj", ".xaml"}:
+                target = work / name
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_bytes((ROOT / name).read_bytes())
     app = work / "SecurePassword/SecurePassword"
     prefix = "sp056-" + uuid.uuid4().hex + "."
     probe = ROOT / "experiments/NativeHpkeInterop/Android/InstalledChecks.cs"
@@ -64,8 +84,9 @@ def main():
     subprocess.run(["dotnet", "build", "SecurePassword.csproj", "-c", "Release", "-f", TFM,
                     "-p:TargetFrameworks=" + TFM, "-p:RuntimeIdentifierOverride=win-x64",
                     "-p:WindowsPackageType=None", "-p:EnableSourceControlManagerQueries=false",
-                    "-p:ApplicationId=com.hillariot.vaultpass.sp056test", "-p:Company=SP056Isolated",
-                    "-p:ApplicationTitle=SP056Test"], check=True, cwd=app)
+                    *(["-p:ApplicationId=com.hillariot.vaultpass.sp057test", "-p:SP057Acceptance=true"]
+                      if snapshot else ["-p:ApplicationId=com.hillariot.vaultpass.sp056test",
+                                        "-p:Company=SP056Isolated", "-p:ApplicationTitle=SP056Test"])], check=True, cwd=app)
     data = work / "synthetic"
     data.mkdir()
 

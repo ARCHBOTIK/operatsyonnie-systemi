@@ -19,6 +19,22 @@ public sealed class SyncExchangeTests : IDisposable
     }
 
     [Fact]
+    public async Task ExpiryDoesNotAdvanceAppliedPagesWhenTheFreshPullFails()
+    {
+        var journal = Open();
+        var record = NewRevision();
+        journal.CommitPull(new(1, [record], "expired", false), _ => { });
+        var channel = new Channel(scope) { Acknowledge = _ => AcknowledgementResult.CursorExpired };
+        // The channel has no replacement page. Simulate interruption after the 410.
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new SyncExchange(Open(), channel, _ => { }).RunAsync());
+        Assert.Equal(new[] { "ack:expired", "read" }, channel.Calls);
+        Assert.Null(Open().ReadPendingAcknowledgement());
+        Assert.Equal(record.RevisionId, Assert.Single(Open().ReadHeads(record.RecordId)).RevisionId);
+        Assert.Equal(0, Open().AppliedPages);
+    }
+
+    [Fact]
     public async Task ExpiredPendingCursorReplaysThePageWithoutDuplicatingItsRevision()
     {
         var journal = Open();
@@ -35,6 +51,7 @@ public sealed class SyncExchangeTests : IDisposable
         Assert.Equal(record.RevisionId, Assert.Single(verified));
         Assert.Equal(record.RevisionId, Assert.Single(Open().ReadHeads(record.RecordId)).RevisionId);
         Assert.Null(Open().ReadPendingAcknowledgement());
+        Assert.Equal(1, Open().AppliedPages);
     }
 
     [Fact]

@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Output
 )
 $ErrorActionPreference = 'Stop'
+# UTC build time embedded in the reviewed stage 4 DLL.
+$sourceDateEpoch = 1797096462
 $sourceHash = '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03'
 $Archive = (Resolve-Path -LiteralPath $Archive).Path
 $PerlDirectory = (Resolve-Path -LiteralPath $PerlDirectory).Path
@@ -26,6 +28,7 @@ $commands = @"
 call "$VcVars" >nul
 if errorlevel 1 exit /b 1
 set "PATH=$PerlDirectory;$NasmDirectory;%PATH%"
+set "SOURCE_DATE_EPOCH=$sourceDateEpoch"
 cd /d "$source"
 perl Configure VC-WIN64A --release no-filenames no-makedepend no-autoload-config no-module no-engine no-apps no-tests no-docs "CFLAGS=/O2 /MD /GS /sdl /guard:cf" "LDFLAGS=/DYNAMICBASE /NXCOMPAT /guard:cf /CETCOMPAT /Brepro"
 if errorlevel 1 exit /b 1
@@ -63,6 +66,6 @@ Copy-Item -LiteralPath "$source/LICENSE.txt" -Destination "$Output/LICENSE-OpenS
 $manifest = [ordered]@{runtime='win-x64';version='3.5.10';file='libcrypto-3-x64.dll';
   sha256=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant();
   source='https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz';
-  sourceSha256=$sourceHash;license='Apache-2.0';target='VC-WIN64A';asm=$true;
+  sourceSha256=$sourceHash;sourceDateEpoch=$sourceDateEpoch;license='Apache-2.0';target='VC-WIN64A';asm=$true;
   nasm='3.01';configuration='configuration.txt';acceptance='pending vectors, dependencies and package checks'}
 $manifest | ConvertTo-Json | Set-Content -LiteralPath "$Output/provenance.json" -Encoding utf8

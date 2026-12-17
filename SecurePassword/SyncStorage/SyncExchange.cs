@@ -18,13 +18,16 @@ public sealed class SyncExchange
     private readonly SyncJournal journal;
     private readonly ISyncChannel channel;
     private readonly Action<SyncRevision> authenticate;
+    private readonly Func<CancellationToken, Task>? project;
     private readonly SemaphoreSlim gate = new(1, 1);
 
-    public SyncExchange(SyncJournal journal, ISyncChannel channel, Action<SyncRevision> authenticate)
+    public SyncExchange(SyncJournal journal, ISyncChannel channel, Action<SyncRevision> authenticate,
+        Func<CancellationToken, Task>? project = null)
     {
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(authenticate);
+        this.project = project;
         (this.journal, this.channel, this.authenticate) = (journal, channel, authenticate);
         RequireMatchingScope();
     }
@@ -39,14 +42,7 @@ public sealed class SyncExchange
             if (journal.ReadPendingAcknowledgement() is { } saved)
                 await CompleteAcknowledgementAsync(saved, ct);
 
-            int sent = 0;
-            var batch = journal.PreparePush();
-            if (batch is not null)
-            {
-                var receipt = await channel.SendAsync(batch, ct);
-                if (!journal.ConfirmPush(receipt)) throw new InvalidDataException("The push receipt does not match the journal.");
-                sent = batch.Operations.Length;
-            }
+            int sent = await SendBatchAsync(ct);
 
             var page = await channel.ReadAsync(ct);
             if (page.HasMore && page.Changes is { Length: 0 })
@@ -60,11 +56,40 @@ public sealed class SyncExchange
         finally { gate.Release(); }
     }
 
+    // Bound the outbox while catching up with large offline edits. A saved
+    // batch can be delivered even when there is no new nonce reservation.
+    internal async Task<int> FlushAsync(CancellationToken ct)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            RequireMatchingScope();
+            return await SendBatchAsync(ct);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<int> SendBatchAsync(CancellationToken ct)
+    {
+        var batch = journal.PreparePush();
+        if (batch is null) return 0;
+        ct.ThrowIfCancellationRequested();
+        var receipt = await channel.SendAsync(batch, ct);
+        ct.ThrowIfCancellationRequested();
+        if (!journal.ConfirmPush(receipt)) throw new InvalidDataException("The push receipt does not match the journal.");
+        return batch.Operations.Length;
+    }
+
     private async Task<AcknowledgementResult> CompleteAcknowledgementAsync(PendingSyncAcknowledgement pending, CancellationToken ct)
     {
+        // A crash between journal commit and vault replacement leaves this same
+        // pending ACK. Always redo idempotent projection before sending it.
+        if (project is not null) await project(ct);
+        ct.ThrowIfCancellationRequested();
         var outcome = await channel.AcknowledgeAsync(pending, ct);
+        ct.ThrowIfCancellationRequested();
         if (outcome is not (AcknowledgementResult.Committed or AcknowledgementResult.CursorExpired) ||
-            !journal.FinishAcknowledgement(pending))
+            !journal.FinishAcknowledgement(pending, outcome))
             throw new InvalidDataException("The acknowledgement does not match the journal.");
         return outcome;
     }

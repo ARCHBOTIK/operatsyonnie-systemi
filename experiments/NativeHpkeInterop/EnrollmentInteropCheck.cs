@@ -57,15 +57,19 @@ internal static class EnrollmentInteropCheck
                 hash, ownerChallenge.ChallengeId, ownerChallenge.Challenge, ownerChallenge.ExpiresAt, ownerToken, Base64Url.EncodeToString(signed)));
             var transport = new DevicePairingClient(http, "1.2.0");
             var pairing = new DevicePairingWorkflow(transport, () => Task.FromResult(identity), value => { identity = value; return Task.CompletedTask; }, hpke);
-            var progress = (await pairing.UpdateAsync(scope, default))!;
-            var fingerprint = DevicePairingClient.Fingerprint(progress.Challenge.PublicKey, progress.Challenge.RecipientKey);
-            var review = await transport.ReviewAsync(scope, progress.Challenge.RequestId, fingerprint, ownerToken, default, 2);
-            await transport.DecideAsync(scope, progress.Challenge.RequestId, fingerprint, review, true, owner, ownerToken, default, 2);
-            var context = new PairingEpochScope(scope.Origin, vault, progress.Challenge.RequestId, progress.Challenge.Challenge,
-                progress.Challenge.ExpiresAt, ownerDevice, 1, fingerprint);
-            var packet = new PairingEpochBox(hpke).SealWithReceipt(context, ownerPrivate, Base64Url.DecodeFromChars(progress.Challenge.RecipientKey!), epochKey, receipt);
-            await Post<JsonElement>("pairing/offer", new { vault, requestId = progress.Challenge.RequestId, epoch = 1, subject = Guid.NewGuid(), role = "editor",
-                packet = Base64Url.EncodeToString(packet), commitment = Base64Url.EncodeToString(SHA256.HashData(receipt)) }, ownerToken);
+            async Task ApproveNewAsync()
+            {
+                var progress = (await pairing.UpdateAsync(scope, default))!;
+                var fingerprint = DevicePairingClient.Fingerprint(progress.Challenge.PublicKey, progress.Challenge.RecipientKey);
+                var review = await transport.ReviewAsync(scope, progress.Challenge.RequestId, fingerprint, ownerToken, default, 2);
+                await transport.DecideAsync(scope, progress.Challenge.RequestId, fingerprint, review, true, owner, ownerToken, default, 2);
+                var context = new PairingEpochScope(scope.Origin, vault, progress.Challenge.RequestId, progress.Challenge.Challenge,
+                    progress.Challenge.ExpiresAt, ownerDevice, 1, fingerprint);
+                var packet = new PairingEpochBox(hpke).SealWithReceipt(context, ownerPrivate, Base64Url.DecodeFromChars(progress.Challenge.RecipientKey!), epochKey, receipt);
+                await Post<JsonElement>("pairing/offer", new { vault, requestId = progress.Challenge.RequestId, epoch = 1, subject = Guid.NewGuid(), role = "editor",
+                    packet = Base64Url.EncodeToString(packet), commitment = Base64Url.EncodeToString(SHA256.HashData(receipt)) }, ownerToken);
+            }
+            await ApproveNewAsync();
             var profile = new SyncBootstrapProfile(scope.Origin, vault, ownerDevice, Base64Url.EncodeToString(hpke.PublicKey(ownerPrivate)), 1,
                 "editor", "https://nonce.example", Guid.NewGuid().ToString("D"), 100);
             DeviceEnrollmentWorkflow Workflow() => new(http, "1.2.0", hpke, () => Task.FromResult(identity), () => Task.FromResult(state),
@@ -77,11 +81,52 @@ internal static class EnrollmentInteropCheck
                 catch (HttpRequestException) { }
                 if (first.Active is not null) throw new InvalidOperationException("Key activated without enrollment result.");
             }
+            var beforeRetry = JsonSerializer.Deserialize(state!,EnrollmentJson.Default.ProtectedEnrollmentState)!;
+            var originalIdentity = identity;
+            var committedState = state;
+            state = identity = null;
+            await ApproveNewAsync();
+            var pendingIdentity = identity;
+            await Command(new { drop = $"/sync/v1/vaults/{vault:D}/devices" });
+            using (var interrupted = Workflow())
+            {
+                try { await interrupted.EnrollAsync(profile, default); throw new InvalidOperationException("Request was not interrupted"); }
+                catch (HttpRequestException) { }
+                if (identity != pendingIdentity || interrupted.Active is not null ||
+                    JsonSerializer.Deserialize(state!, EnrollmentJson.Default.ProtectedEnrollmentState) is not
+                        { ReceiptConfirmed: true, NeedsDeviceReceipt: true, ExpiredWithoutGrant: false })
+                    throw new InvalidDataException("Unknown grant was discarded");
+            }
+            // Real elapsed time keeps the independent client and server clocks aligned.
+            await Task.Delay(TimeSpan.FromSeconds(61));
+            using (var expired = Workflow())
+            {
+                try { await expired.EnrollAsync(profile, default); throw new InvalidDataException("Expired grant accepted"); }
+                catch (EnrollmentExpiredException) { }
+                Task RemoveIdentity() { identity = null; return Task.CompletedTask; }
+                Task RemoveState() { state = null; return Task.CompletedTask; }
+                if (await expired.FinishExpiredAsync(profile, () => Task.FromResult(false), RemoveIdentity, RemoveState, default)
+                    || identity != pendingIdentity || expired.Active is not null) throw new InvalidDataException();
+                try { await expired.FinishExpiredAsync(profile, () => Task.FromResult(true), RemoveIdentity,
+                    () => throw new IOException("Synthetic interruption"), default); throw new InvalidDataException(); }
+                catch (IOException) { }
+                using var restarted = Workflow();
+                if (!await restarted.FinishExpiredAsync(profile, () => Task.FromResult(true), RemoveIdentity, RemoveState, default)
+                    || state is not null || identity is not null) throw new InvalidDataException();
+                var fresh = await pairing.UpdateAsync(scope, default);
+                if (fresh?.Status.State != "pending_approval" || identity == pendingIdentity) throw new InvalidDataException();
+            }
+            Console.WriteLine("PASS network ambiguity, pre-commit TTL, explicit cleanup restart and fresh owner approval required");
+            state = committedState;
+            identity = originalIdentity;
             using var resumed = Workflow();
             if(JsonSerializer.Deserialize(state!,EnrollmentJson.Default.ProtectedEnrollmentState)?.NeedsDeviceReceipt!=true)
                 throw new InvalidDataException("A missing devices receipt must take precedence over rotation queries.");
             var accepted = await resumed.EnrollAsync(profile, default);
-            if(JsonSerializer.Deserialize(state!,EnrollmentJson.Default.ProtectedEnrollmentState)?.NeedsDeviceReceipt!=false)
+            var restored = JsonSerializer.Deserialize(state!,EnrollmentJson.Default.ProtectedEnrollmentState)!;
+            if(restored.NeedsDeviceReceipt || restored.EnrollmentId is null || restored.Device != beforeRetry.Device ||
+               restored.EnrollmentIdempotency != beforeRetry.EnrollmentIdempotency || originalIdentity != identity ||
+               restored.EnrollmentToken != beforeRetry.EnrollmentToken)
                 throw new InvalidDataException("The recovered receipt was not persisted.");
             if (resumed.Active!.KeyCommitment != Convert.ToHexStringLower(SHA256.HashData(epochKey))) throw new InvalidDataException();
             await Command(new { lose = "/sync/v1/credentials/register" });

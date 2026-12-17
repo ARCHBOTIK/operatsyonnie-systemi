@@ -62,7 +62,7 @@ internal class FileWorker
         WriteFileAtomically(bytes, fileName);
     }
 
-    public static void WriteFileAtomically(byte[] bytes, string fileName)
+    public static void WriteFileAtomically(byte[] bytes, string fileName, Action? beforeCommit = null)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
@@ -96,6 +96,7 @@ internal class FileWorker
                 TestingFailPointHook?.Invoke(targetPath, AtomicWriteStage.AfterFlush);
                 TestingFailPointHook?.Invoke(targetPath, AtomicWriteStage.BeforeCommit);
 
+                beforeCommit?.Invoke();
                 CommitFile(tempPath, targetPath);
             }
             finally

@@ -30,7 +30,7 @@ var context = new Context(Guid.Parse("10000000-0000-4000-8000-000000000001"),
     Guid.Parse("10000000-0000-4000-8000-000000000003"), 1);
 var key = Enumerable.Range(0, 32).Select(x => (byte)x).ToArray();
 var input = "public fixture only"u8.ToArray();
-var box = SyncEnvelope.Encrypt(key, context, input, new FixtureNonceWriter(1));
+var box = SyncEnvelope.Encrypt(key, context, input, new FixtureNonceWriter(1).Reserve());
 
 Check("local round trip", () => Require(SyncEnvelope.Open(key, context, box).SequenceEqual(input)));
 // Fixed, public known-answer vector cross-checked with Python cryptography AESGCM.
@@ -57,7 +57,7 @@ Check("unknown version and malformed envelope rejected", () =>
     Reject<ArgumentException>(() => SyncEnvelope.Open(key, context with { Version = 2 }, box));
     Reject<ArgumentException>(() => SyncEnvelope.Open(key, context, box with { Tag = new byte[8] }));
     Reject<ArgumentException>(() => SyncEnvelope.Encrypt(key, context, new byte[SyncEnvelope.MaxPlaintext + 1],
-        new FixtureNonceWriter(3)));
+        new FixtureNonceWriter(3).Reserve()));
 });
 Check("parallel unique allocations across two assigned writer slots", () =>
 {

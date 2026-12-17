@@ -66,7 +66,7 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
         request.Content = new ByteArrayContent(batch.Body);
         request.Content.Headers.ContentType = new("application/json");
         using var response = await SendAsync(request, ct);
-        RequireStatus(response, HttpStatusCode.OK);
+        await RequireSuccessAsync(response, ct);
         var receipt = await ReadAsync(response, 8192, SyncHttpJson.Default.SyncPushReceipt, ct);
         if (receipt.BatchId != batch.BatchId || receipt.AcceptedOperationIds is null ||
             !receipt.AcceptedOperationIds.SequenceEqual(batch.Operations))
@@ -80,7 +80,7 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
         ct = timeout.Token;
         using var request = await RequestAsync(HttpMethod.Get, "changes?limit=100", ct);
         using var response = await SendAsync(request, ct);
-        RequireStatus(response, HttpStatusCode.OK);
+        await RequireSuccessAsync(response, ct);
         var page = await ReadAsync(response, MaxBodyBytes, SyncHttpJson.Default.SyncPullPage, ct);
         if (page.SchemaVersion != 1 || page.Changes is null || page.Changes.Length > 100 ||
             !ValidCursor(page.Cursor) || page.HasMore && page.Changes.Length == 0)
@@ -102,13 +102,58 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
         request.Content.Headers.ContentType = new("application/json");
         using var response = await SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.NoContent) return AcknowledgementResult.Committed;
-        if (response.StatusCode == HttpStatusCode.Gone)
+        if ((int)response.StatusCode >= 400)
         {
-            var problem = await ReadAsync(response, 4096, SyncHttpJson.Default.SyncHttpProblem, ct);
+            var problem = await ReadProblemAsync(response, ct);
             if (problem.Status == 410 && problem.Code == "cursor_expired") return AcknowledgementResult.CursorExpired;
         }
         RequireStatus(response, HttpStatusCode.NoContent);
         throw new InvalidDataException("Invalid acknowledgement response.");
+    }
+
+    internal static async Task<SyncHttpProblem> ReadProblemAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        var problem = await ReadAsync(response, 4096, SyncHttpJson.Default.SyncHttpProblem, ct, "application/problem+json");
+        if (problem.Status != (int)response.StatusCode || !KnownProblem(problem.Status, problem.Code))
+            throw new HttpRequestException("Unrecognized Sync API rejection.", null, response.StatusCode);
+        if (problem.Type != "about:blank" ||
+            problem.Status is < 400 or > 599 || string.IsNullOrEmpty(problem.Code) ||
+            problem.Title.ValueKind != JsonValueKind.Undefined &&
+                (problem.Title.ValueKind != JsonValueKind.String || problem.Title.GetString() != problem.Code) ||
+            problem.RequestId.ValueKind != JsonValueKind.Undefined &&
+                (problem.RequestId.ValueKind != JsonValueKind.String ||
+                 !Guid.TryParseExact(problem.RequestId.GetString(), "D", out var id) ||
+                 problem.RequestId.GetString() != id.ToString("D")))
+            throw new InvalidDataException("Malformed Sync API problem.");
+        if (problem.Status == 429 &&
+            (!response.Headers.TryGetValues("Retry-After", out var values) || values.Count() != 1 ||
+             !int.TryParse(values.First(), System.Globalization.NumberStyles.None,
+                 System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds < 1))
+            throw new InvalidDataException("Missing or invalid retry delay.");
+        return problem;
+    }
+
+    private static bool KnownProblem(int status, string code) => status switch
+    {
+        400 => code is "invalid_request" or "invalid_cursor" or "unsupported_schema",
+        401 => code == "unauthorized",
+        403 => code is "forbidden" or "pairing_unavailable" or "enrollment_unavailable" or "rotation_unavailable",
+        404 => code == "not_found",
+        409 => code is "idempotency_conflict" or "revision_conflict" or "conflicting_offer" or "conflicting_receipt"
+            or "conflicting_enrollment" or "rotation_conflict",
+        410 => code is "cursor_expired" or "enrollment_expired",
+        413 => code == "payload_too_large",
+        415 => code == "unsupported_media_type",
+        426 => code == "client_upgrade_required",
+        429 => code == "rate_limited",
+        503 => code == "temporarily_unavailable",
+        _ => false
+    };
+
+    private static async Task RequireSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if ((int)response.StatusCode >= 400) await ReadProblemAsync(response, ct);
+        RequireStatus(response, HttpStatusCode.OK);
     }
 
     private async Task<HttpRequestMessage> RequestAsync(HttpMethod method, string target, CancellationToken ct, Guid? id = null)
@@ -133,7 +178,14 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
     {
         if (response.StatusCode == expected) return;
         // Keep server bodies, tokens, addresses and record identifiers out of exception text.
-        throw new HttpRequestException("The Sync API rejected the request.", null, response.StatusCode);
+        var failure = new HttpRequestException("The Sync API rejected the request.", null, response.StatusCode);
+        if (response.Headers.Contains("Retry-After"))
+        {
+            var retry = response.Headers.RetryAfter;
+            failure.Data["RetryAfter"] = retry?.Date ?? (retry?.Delta is TimeSpan delay && delay <= TimeSpan.FromDays(1)
+                ? DateTimeOffset.UtcNow + delay : DateTimeOffset.MaxValue);
+        }
+        throw failure;
     }
 
     private void Validate(SyncRevision revision)
@@ -152,9 +204,10 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
         return timeout;
     }
 
-    private static async Task<T> ReadAsync<T>(HttpResponseMessage response, int limit, JsonTypeInfo<T> type, CancellationToken ct)
+    private static async Task<T> ReadAsync<T>(HttpResponseMessage response, int limit, JsonTypeInfo<T> type, CancellationToken ct,
+        string mediaType = "application/json")
     {
-        if (response.Content.Headers.ContentType?.MediaType != "application/json" ||
+        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, mediaType, StringComparison.OrdinalIgnoreCase) ||
             response.Content.Headers.ContentLength > limit || response.Content.Headers.ContentEncoding.Count != 0)
             throw new InvalidDataException("Unsupported Sync API response.");
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
@@ -195,10 +248,10 @@ public static class SyncHttpTransport
 }
 
 internal sealed record SyncAcknowledgementBody(string Cursor);
-internal sealed record SyncHttpProblem(string Type, int Status, string Code, string Title);
+internal sealed record SyncHttpProblem(string Type, int Status, string Code, JsonElement Title = default, JsonElement RequestId = default);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, RespectRequiredConstructorParameters = true)]
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, RespectRequiredConstructorParameters = true, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(SyncPushBody))]
 [JsonSerializable(typeof(SyncPushReceipt))]
 [JsonSerializable(typeof(SyncPullPage))]

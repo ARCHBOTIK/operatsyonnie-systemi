@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 using SecurePassword.SyncStorage;
 using SecurePassword.Views.Devices;
 
@@ -43,25 +44,29 @@ internal sealed class HttpDeviceAccessSource : IDeviceAccessSource,IKeyRotationS
         profile=await SyncProtectedStorage.ReadProfileAsync()??throw new InvalidDataException();
         var snapshot=await rotation.InspectAsync(profile,ct);
         if(!session.IsAuthenticated||session.Generation!=lease)throw new InvalidOperationException("Vault session changed.");
+        static string Fingerprint(string key, int length) =>
+            Convert.ToHexStringLower(SHA256.HashData(DeviceEnrollmentWorkflow.Decode(key, length)));
         return new DeviceSnapshot(snapshot.Version,snapshot.Recipients.Select(r=>new DeviceRow(r.Device.ToString("D"),
-            r.Device==profile.OwnerDevice?"Владелец":r.Device.ToString("D"),Views.Devices.DevicePlatform.Other,null,DeviceState.Active)).ToArray());
+            r.Device==profile.OwnerDevice?"Владелец":r.Device.ToString("D"),Views.Devices.DevicePlatform.Other,null,DeviceState.Active,
+            r.Role, Fingerprint(r.PublicKey,91), Fingerprint(r.RecipientKey,32))).ToArray(),
+            new(profile.Vault, profile.Epoch, snapshot.Version, DeviceRotationWorkflow.RecipientDigest(snapshot.Recipients)));
     }
     public async Task<RetireStatus> RetireAsync(RetirePlan plan,CancellationToken ct)
     {
         if(!Guid.TryParseExact(plan.Handle,"D",out var target)||target==profile.OwnerDevice)return RetireStatus.Rejected;
         var latest=await ReadAsync(ct);
-        if(!DeviceAccess.MaySubmit(plan,latest,true))return RetireStatus.Stale;
+        if(plan.Review?.OwnerDigest is null || !DeviceAccess.MaySubmit(plan,latest,true))return RetireStatus.Stale;
         await enrollment.EnrollAsync(profile,ct);
-        await rotation.BeginOwnerAsync(profile,device,plan.ReviewedGeneration,target,enrollment.Active??throw new InvalidDataException(),ct);
+        await rotation.BeginOwnerAsync(profile,device,plan.ReviewedGeneration,target,enrollment.Active??throw new InvalidDataException(),ct,reviewedDigest:plan.Review.OwnerDigest);
         await rotation.ResumeOwnerAsync(profile,device,enrollment,ct);
         return RetireStatus.Accepted;
     }
     public void Dispose(){session.StateChanged-=Changed;enrollment.Dispose();}
-    public async Task<RetireStatus> RotateAsync(long reviewedGeneration,CancellationToken ct)
+    public async Task<RetireStatus> RotateAsync(RecipientReview review,CancellationToken ct)
     {
-        var latest=await ReadAsync(ct);if(latest.Generation!=reviewedGeneration)return RetireStatus.Stale;
+        var latest=await ReadAsync(ct);if(review.OwnerDigest is null||latest.Review!=(review with {OwnerDigest=null}))return RetireStatus.Stale;
         await enrollment.EnrollAsync(profile,ct);
-        await rotation.BeginOwnerAsync(profile,device,reviewedGeneration,null,enrollment.Active??throw new InvalidDataException(),ct);
+        await rotation.BeginOwnerAsync(profile,device,review.Generation,null,enrollment.Active??throw new InvalidDataException(),ct,reviewedDigest:review.OwnerDigest);
         await rotation.ResumeOwnerAsync(profile,device,enrollment,ct);return RetireStatus.Accepted;
     }
 }

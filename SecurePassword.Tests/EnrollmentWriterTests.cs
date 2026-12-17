@@ -30,13 +30,31 @@ public sealed class EnrollmentWriterTests
     [Fact]
     public void ReviewedRecipientDigestBindsBothKeysRoleAndDeviceRegardlessOfOrdering()
     {
-        var owner=new EpochRecipient(Guid.NewGuid(),"public","recipient","owner");
-        var editor=new EpochRecipient(Guid.NewGuid(),"other","otherRecipient","editor");
+        static string Key(int length)=>System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(length));
+        var owner=new EpochRecipient(Guid.NewGuid(),Key(91),Key(32),"owner");
+        var editor=new EpochRecipient(Guid.NewGuid(),Key(91),Key(32),"editor");
         var digest=DeviceRotationWorkflow.RecipientDigest(new[]{owner,editor});
         Assert.Equal(digest,DeviceRotationWorkflow.RecipientDigest(new[]{editor,owner}));
-        foreach(var changed in new[]{editor with {Device=Guid.NewGuid()},editor with {PublicKey="replacement"},
-            editor with {RecipientKey="replacement"},editor with {Role="viewer"}})
+        foreach(var changed in new[]{editor with {Device=Guid.NewGuid()},editor with {PublicKey=Key(91)},
+            editor with {RecipientKey=Key(32)},editor with {Role="viewer"}})
             Assert.NotEqual(digest,DeviceRotationWorkflow.RecipientDigest(new[]{owner,changed}));
+    }
+    [Fact]
+    public void OfflineRegistryVectorAndContext()
+    {
+        var vault=Guid.Parse("00000000-0000-4000-8000-000000000001");
+        var owner=new EpochRecipient(Guid.Parse("00000000-0000-4000-8000-000000000002"),
+            System.Buffers.Text.Base64Url.EncodeToString(new byte[91]),
+            System.Buffers.Text.Base64Url.EncodeToString(new byte[32]),"owner");
+        var roster=DeviceRotationWorkflow.RecipientDigest([owner]);
+        var digest=DeviceRotationWorkflow.OperationDigest(vault,1,3,null,null,roster);
+        Assert.Equal("70306ccb53f2d2073ec693ed8838abea002bf9e7bd2ff19957c27794e3e65dfc",digest);
+        var target=Guid.NewGuid();
+        var recovery=DeviceRotationWorkflow.OperationDigest(vault,1,3,null,target.ToString("D"),roster);
+        Assert.NotEqual(digest,recovery);
+        Assert.NotEqual(recovery,DeviceRotationWorkflow.OperationDigest(vault,1,3,target,null,roster));
+        Assert.NotEqual(recovery,DeviceRotationWorkflow.OperationDigest(vault,1,3,null,Guid.NewGuid().ToString("D"),roster));
+        Assert.Throws<InvalidDataException>(()=>DeviceRotationWorkflow.RecipientDigest([owner,owner]));
     }
     [Fact]
     public void ProtectedEpochAdoptionCannotReplaceBootstrapTrustRoot()

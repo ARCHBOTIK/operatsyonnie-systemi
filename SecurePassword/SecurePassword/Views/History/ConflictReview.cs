@@ -4,7 +4,7 @@ namespace SecurePassword.Views.History;
 
 internal enum RecordKind { Password, Card, Note }
 internal enum VersionSource { ThisDevice, Android, Windows, Other }
-internal enum RecordField { Title, Login, Password, Website, CardNumber, Cardholder, Expiry, SecurityCode, Note }
+internal enum RecordField { Title, Login, Password, Website, CardNumber, Cardholder, Expiry, SecurityCode, Note, BankName, SecretSchedule }
 internal enum ReviewAction { KeepVersion, MergeFields, RestoreVersion }
 internal sealed record RedactedVersion(Guid Revision, VersionSource Source, DateTimeOffset? DeviceTime, bool Deleted,
     IReadOnlyList<RecordField> ProvidedFields, IReadOnlyList<RecordField>? DiffFromFirstCurrent = null);
@@ -16,9 +16,9 @@ internal static class ConflictReview
 {
     internal static IReadOnlyList<RecordField> Fields(RecordKind kind) => kind switch
     {
-        RecordKind.Password => [RecordField.Title,RecordField.Login,RecordField.Password,RecordField.Website,RecordField.Note],
-        RecordKind.Card => [RecordField.Title,RecordField.CardNumber,RecordField.Cardholder,RecordField.Expiry,RecordField.SecurityCode,RecordField.Note],
-        RecordKind.Note => [RecordField.Title,RecordField.Note],
+        RecordKind.Password => [RecordField.Title,RecordField.Login,RecordField.Password,RecordField.Website,RecordField.SecretSchedule],
+        RecordKind.Card => [RecordField.Title,RecordField.CardNumber,RecordField.Cardholder,RecordField.Expiry,RecordField.SecurityCode,RecordField.BankName,RecordField.SecretSchedule],
+        RecordKind.Note => [RecordField.Title,RecordField.Note,RecordField.SecretSchedule],
         _ => []
     };
 

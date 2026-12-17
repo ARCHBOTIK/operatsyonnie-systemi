@@ -49,6 +49,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EnrollmentReceipt'
+        '410':
+          description: Bound one-use admission conclusively expired without a grant. Committed exact retries retain their original receipt.
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status: {const: 410}
+                    code: {const: enrollment_expired}
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
@@ -160,6 +170,16 @@ paths:
       responses:
         '204':
           description: Device acknowledgement persisted or idempotent no-op; no body.
+        '410':
+          description: Discard only the expired cursor and reopen from the durable server acknowledgement.
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/Problem'
+                - properties:
+                    status: {const: 410}
+                    code: {const: cursor_expired}
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
@@ -1107,8 +1127,42 @@ components:
           - client_upgrade_required
           - rate_limited
           - temporarily_unavailable
+          - pairing_unavailable
+          - enrollment_unavailable
+          - rotation_unavailable
+          - conflicting_offer
+          - conflicting_receipt
+          - conflicting_enrollment
+          - rotation_conflict
+          - enrollment_expired
+        title:
+          type: string
+          description: If present, exactly the sanitized code.
         requestId:
           $ref: '#/components/schemas/Id'
+      oneOf:
+      - properties: {code: {const: invalid_request}, title: {const: invalid_request}}
+      - properties: {code: {const: invalid_cursor}, title: {const: invalid_cursor}}
+      - properties: {code: {const: unauthorized}, title: {const: unauthorized}}
+      - properties: {code: {const: forbidden}, title: {const: forbidden}}
+      - properties: {code: {const: not_found}, title: {const: not_found}}
+      - properties: {code: {const: idempotency_conflict}, title: {const: idempotency_conflict}}
+      - properties: {code: {const: revision_conflict}, title: {const: revision_conflict}}
+      - properties: {code: {const: cursor_expired}, title: {const: cursor_expired}}
+      - properties: {code: {const: payload_too_large}, title: {const: payload_too_large}}
+      - properties: {code: {const: unsupported_media_type}, title: {const: unsupported_media_type}}
+      - properties: {code: {const: unsupported_schema}, title: {const: unsupported_schema}}
+      - properties: {code: {const: client_upgrade_required}, title: {const: client_upgrade_required}}
+      - properties: {code: {const: rate_limited}, title: {const: rate_limited}}
+      - properties: {code: {const: temporarily_unavailable}, title: {const: temporarily_unavailable}}
+      - properties: {code: {const: pairing_unavailable}, title: {const: pairing_unavailable}}
+      - properties: {code: {const: enrollment_unavailable}, title: {const: enrollment_unavailable}}
+      - properties: {code: {const: rotation_unavailable}, title: {const: rotation_unavailable}}
+      - properties: {code: {const: conflicting_offer}, title: {const: conflicting_offer}}
+      - properties: {code: {const: conflicting_receipt}, title: {const: conflicting_receipt}}
+      - properties: {code: {const: conflicting_enrollment}, title: {const: conflicting_enrollment}}
+      - properties: {code: {const: rotation_conflict}, title: {const: rotation_conflict}}
+      - properties: {code: {const: enrollment_expired}, title: {const: enrollment_expired}}
     EpochOffer:
       type: object
       additionalProperties: false

@@ -136,6 +136,13 @@ public partial class SyncPage : ContentPage
     }
 #endif
 
+    protected override void OnAppearing()
+    {
+        base.OnAppearing();
+        if ((Application.Current as App)?.SyncRuntime is { Configured: true } sync)
+            _viewModel.AttachStatus(sync.Scheduler);
+    }
+
     protected override void OnDisappearing()
     {
         base.OnDisappearing();

@@ -48,6 +48,8 @@ internal sealed record ProtectedRotation(SyncBootstrapProfile Profile,Guid Devic
 {
     public EpochBinding? Previous {get;init;}
     public string? RecipientDigest {get;init;}
+    public string? ReviewedDigest {get;init;}
+    public int ReviewFormat {get;init;}
     public AuthorityRecovery? Recovery {get;init;}
     public override string ToString()=>"[protected rotation state]";
 }
@@ -86,6 +88,9 @@ internal sealed class DeviceRotationWorkflow(HttpClient http,string version,IAut
     {var json=await read().ConfigureAwait(false);Check(lease,ct);return json is null?null:JsonSerializer.Deserialize(json,RotationJson.Default.ProtectedRotation);}
     private static void Validate(ProtectedRotation state,SyncBootstrapProfile p,Guid device)
     {
+        if (state.OwnerOperation && (state.ReviewFormat != 1 || state.RecipientDigest is not { Length: 64 } ||
+            state.ReviewedDigest != OperationDigest(p.Vault,p.Epoch,state.Version,state.Revoke,state.Recovery?.AuthorityId,state.RecipientDigest)))
+            throw new InvalidDataException("A verified recipient review is required.");
         if(state.Profile!=p||state.Device!=device||state.Operation==Guid.Empty||state.Next.Vault!=p.Vault||state.Next.Epoch!=p.Epoch+1||
             state.Next.Budget==0)throw new InvalidDataException("Protected rotation scope mismatch.");
         if(state.Recovery is {} recovery)
@@ -114,7 +119,7 @@ internal sealed class DeviceRotationWorkflow(HttpClient http,string version,IAut
         if(authenticate)request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",await credential(p,timeout.Token).ConfigureAwait(false)??throw new InvalidDataException());
         Check(lease,ct);
         using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token).ConfigureAwait(false);Check(lease,ct);
-        if(response.StatusCode!=HttpStatusCode.OK)throw new PairingHttpException(response.StatusCode);
+        if(response.StatusCode!=HttpStatusCode.OK)throw await PairingHttpException.FromAsync(response,timeout.Token).ConfigureAwait(false);
         using var json=await SyncServerProbe.ReadBoundedJsonAsync(response,timeout.Token,131072).ConfigureAwait(false);Check(lease,ct);
         if(json is null)throw new InvalidDataException("Invalid bounded rotation response.");
         return json.RootElement.ValueKind==JsonValueKind.Null?null:json.RootElement.Deserialize(typeof(T),RotationJson.Default) as T??throw new InvalidDataException();
@@ -129,8 +134,27 @@ internal sealed class DeviceRotationWorkflow(HttpClient http,string version,IAut
         foreach(var r in result.Recipients){DeviceEnrollmentWorkflow.Decode(r.PublicKey,91);DeviceEnrollmentWorkflow.Decode(r.RecipientKey,32);}
         return result;
     }
-    internal static string RecipientDigest(EpochRecipient[] recipients)=>Convert.ToHexStringLower(SHA256.HashData(
-        JsonSerializer.SerializeToUtf8Bytes(recipients.OrderBy(r=>r.Device).ToArray(),RotationJson.Default.EpochRecipientArray)));
+    internal static string Fingerprint(string key,int length) =>
+        Convert.ToHexStringLower(SHA256.HashData(DeviceEnrollmentWorkflow.Decode(key,length)));
+    private static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(text)));
+    internal static string RecipientDigest(EpochRecipient[] recipients)
+    {
+        if(recipients.Length is 0 or >256 || recipients.Select(x=>x.Device).Distinct().Count()!=recipients.Length ||
+            recipients.Count(x=>x.Role=="owner")!=1 ||
+            recipients.Any(x=>x.Device==Guid.Empty || x.Role is not ("owner" or "editor" or "viewer")))
+            throw new InvalidDataException("Invalid recipient roster.");
+        return Digest(string.Join('\n',recipients.OrderBy(x=>x.Device.ToString("D"),StringComparer.Ordinal)
+            .Select(x=>$"{x.Device:D}|{x.Role}|{Fingerprint(x.PublicKey,91)}|{Fingerprint(x.RecipientKey,32)}")));
+    }
+    internal static string OperationDigest(Guid vault,uint epoch,long version,Guid? revoke,string? replacement,string roster)
+    {
+        if(vault==Guid.Empty||epoch==0||version<=0||revoke==Guid.Empty||revoke is not null && replacement is not null ||
+            replacement is not null && (!Guid.TryParseExact(replacement,"D",out var id)||id==Guid.Empty||id.ToString("D")!=replacement))
+            throw new InvalidDataException("Invalid recipient review scope.");
+        var action=revoke is not null?"revoke":replacement is not null?"recovery":"rotate";
+        return Digest(string.Join('\n',"SP056 recipient review v1",vault.ToString("D"),epoch.ToString(CultureInfo.InvariantCulture),
+            version.ToString(CultureInfo.InvariantCulture),action,revoke?.ToString("D")??"-",replacement??"-",roster));
+    }
     internal async Task BeginOwnerAsync(SyncBootstrapProfile p,Guid device,long reviewedVersion,Guid? revoke,ActiveSyncEpoch old,CancellationToken ct,
         string? recoveryAuthority=null,string? reviewedDigest=null)
     {
@@ -140,12 +164,14 @@ internal sealed class DeviceRotationWorkflow(HttpClient http,string version,IAut
             var lease=generation()??throw new InvalidOperationException();old.RequireCurrent();
             if(p.Role!="owner"||device!=p.OwnerDevice||revoke==device||old.Epoch!=p.Epoch)throw new InvalidDataException();
             var state=await Load(lease,ct).ConfigureAwait(false);
-            if(state is not null) {Validate(state,p,device);if(state.Revoke!=revoke||state.Version!=reviewedVersion||state.Recovery?.AuthorityId!=recoveryAuthority)throw new InvalidDataException("Pending owner rotation exists.");old.Dispose();return;}
+            if(state is not null) {Validate(state,p,device);if(state.ReviewedDigest!=reviewedDigest||state.Revoke!=revoke||state.Version!=reviewedVersion||state.Recovery?.AuthorityId!=recoveryAuthority)throw new InvalidDataException("Pending owner rotation exists.");old.Dispose();return;}
             var snapshot=await InspectAsync(p,ct).ConfigureAwait(false);
             if(snapshot.Version!=reviewedVersion||snapshot.Rotating||(revoke is not null&&!snapshot.Recipients.Any(r=>r.Device==revoke)))throw new InvalidDataException("Reviewed recipients changed.");
             Check(lease,ct);old.RequireCurrent();
-            if(recoveryAuthority is not null&&(revoke is not null||reviewedDigest!=RecipientDigest(snapshot.Recipients)))throw new InvalidDataException("Recovery recipients changed.");
             var remaining=snapshot.Recipients.Where(r=>r.Device!=revoke).ToArray();
+            var roster=RecipientDigest(remaining);
+            if(reviewedDigest!=OperationDigest(p.Vault,p.Epoch,reviewedVersion,revoke,recoveryAuthority,roster))
+                throw new InvalidDataException("Reviewed recipients changed.");
             var key=RandomNumberGenerator.GetBytes(32);
             try
             {
@@ -153,7 +179,7 @@ internal sealed class DeviceRotationWorkflow(HttpClient http,string version,IAut
                 if(commitment==old.KeyCommitment)throw new CryptographicException("Fresh epoch key required.");
                 var previous=new EpochBinding(p.Vault,p.Epoch,old.KeyCommitment,p.KeyBudget);
                 state=new(p,device,Guid.NewGuid(),new(p.Vault,checked(p.Epoch+1),commitment,p.KeyBudget),Base64Url.EncodeToString(key),revoke,reviewedVersion,[],OwnerOperation:true)
-                    {Previous=previous,RecipientDigest=RecipientDigest(remaining)};
+                    {Previous=previous,RecipientDigest=roster,ReviewedDigest=reviewedDigest,ReviewFormat=1};
                 if(recoveryAuthority is not null)
                 {
                     var recovery=new AuthorityRecovery(p.AuthorityId,recoveryAuthority,state.Operation,previous,state.Next,remaining.Select(r=>r.Device).ToArray());
@@ -198,7 +224,9 @@ internal sealed class DeviceRotationWorkflow(HttpClient http,string version,IAut
             {await Adopt(state,enrollment,ct).ConfigureAwait(false);Check(lease,ct);await save("null").ConfigureAwait(false);Check(lease,ct);return true;}
             if(plan.Operation!=state.Operation||plan.Vault!=p.Vault||plan.Next!=state.Next||plan.Previous!=state.Previous||
                 plan.Version!=state.Version+1||RecipientDigest(plan.Recipients)!=state.RecipientDigest||
-                plan.Recipients.Any(r=>r.Device==state.Revoke)||!plan.Recipients.Any(r=>r.Device==device))throw new InvalidDataException();
+                plan.Recipients.Any(r=>r.Device==state.Revoke)||!plan.Recipients.Any(r=>r.Device==device&&r.Role=="owner") ||
+                state.ReviewedDigest!=OperationDigest(p.Vault,p.Epoch,state.Version,state.Revoke,state.Recovery?.AuthorityId,RecipientDigest(plan.Recipients)))
+                throw new InvalidDataException("Unconfirmed rotation plan.");
             if(plan.Phase!="active")
             {
                 var local=await Identity(p,lease,ct).ConfigureAwait(false);
@@ -222,6 +250,11 @@ internal sealed class DeviceRotationWorkflow(HttpClient http,string version,IAut
                     }
                     state=state with {Packets=packets.ToArray()};await Save(state,lease,ct).ConfigureAwait(false);
                 }finally {CryptographicOperations.ZeroMemory(sender);CryptographicOperations.ZeroMemory(key);}
+                var persisted=await Load(lease,ct).ConfigureAwait(false)??throw new InvalidDataException();
+                Validate(persisted,p,device);
+                if(persisted.Operation!=state.Operation||persisted.ReviewedDigest!=state.ReviewedDigest||
+                    persisted.Next!=state.Next||persisted.Packets is null||!persisted.Packets.SequenceEqual(state.Packets!))
+                    throw new InvalidDataException("Protected review changed before publication.");
                 var published=await Send<RotationPublished>(p,"publish",new RotationPublish(p.Vault,state.Operation,state.Packets!),lease,ct).ConfigureAwait(false);
                 if(published?.Epoch!=state.Next.Epoch||published.Operation!=state.Operation||published.Vault!=p.Vault)throw new InvalidDataException();
                 state=await Receive(state,p,device,lease,ct).ConfigureAwait(false);

@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using SecurePassword.SyncStorage;
 using SecurePassword.Views.Sync;
+using SecurePassword.Views.Devices;
 
 namespace SecurePassword.NativeHpkeInterop;
 
@@ -35,7 +36,8 @@ internal static class RotationInteropCheck
                 owner=JsonSerializer.SerializeToElement(bundle.Genesis,BootstrapJson.Default.OwnerGenesis)}));
             using var ready=JsonDocument.Parse(await server.StandardOutput.ReadLineAsync(ct)??throw new InvalidDataException());
             if(ready.RootElement.GetProperty("authorityId").GetString()!=input.AuthorityId)throw new InvalidDataException();
-            using var http=new HttpClient(new Transport(new Uri($"http://127.0.0.1:{ready.RootElement.GetProperty("port").GetInt32()}")));
+            var monitor=new Transport(new Uri($"http://127.0.0.1:{ready.RootElement.GetProperty("port").GetInt32()}"));
+            using var http=new HttpClient(monitor);
             async Task Command(object value){await server.StandardInput.WriteLineAsync(JsonSerializer.Serialize(value));if(await server.StandardOutput.ReadLineAsync(ct)!="ok")throw new InvalidDataException();}
             Participant Client(SyncBootstrapProfile p,string? identity=null,string? state=null)
             {
@@ -77,11 +79,71 @@ internal static class RotationInteropCheck
             try{await writer.ReserveAsync(ct);throw new InvalidOperationException("Lost authority response released nonce");}catch(NonceReservationUnavailableException){}
             try{await writer.ReserveAsync(ct);throw new InvalidOperationException("Uncertain counter guessed");}catch(NonceReservationUnavailableException){}
             if(JsonSerializer.Deserialize(survivor.Writer!,WriterJson.Default.ProtectedNonceWriter)?.Failed!=true)throw new InvalidDataException("Writer failure was not durable");
+            survivor=Restart(survivor);
+            await survivor.Engine.EnrollAsync(survivor.Profile,ct);
+            string? healthyState=null;
+            var healthy=new NonceWriterSession(http,"1.2.0",directory.FullName,()=>Task.FromResult(healthyState),v=>{healthyState=v;return Task.CompletedTask;});
+            await healthy.OpenAsync(survivor.Profile,survivor.Device,survivor.Engine.Active!,t=>survivor.Engine.CredentialAsync(survivor.Profile,t),ct);
+            if((await healthy.ReserveAsync(ct)).SequenceEqual(first))throw new InvalidDataException("Writer slot reused");
             var snapshot=await owner.Rotation.InspectAsync(owner.Profile,ct);
             var oldCommitment=owner.Engine.Active!.KeyCommitment;
-            await owner.Rotation.BeginOwnerAsync(owner.Profile,owner.Device,snapshot.Version,victim.Device,owner.Engine.Active!,ct);
+            // The test owner keeps enrollment records from each local identity,
+            // independent of inspect/begin responses. Two joins advance v1 to v3.
+            static EpochRecipient Entry(Participant client)
+            {
+                var identity=JsonSerializer.Deserialize(client.Identity!,PairingJson.Default.LocalPairingRequest)!;
+                return new(client.Device,identity.Challenge!.PublicKey,identity.RecipientKey!,client.Profile.Role);
+            }
+            var ownerEntry=Entry(owner);var member=Entry(survivor);var removed=Entry(victim);
+            EpochRecipient[] all=[ownerEntry,member,removed],remaining=[member,ownerEntry];
+            string Review(long version,Guid? target,EpochRecipient[] roster,string? replacementId=null) =>
+                DeviceRotationWorkflow.OperationDigest(input.Vault,owner.Profile.Epoch,version,target,replacementId,
+                    DeviceRotationWorkflow.RecipientDigest(roster));
+            EpochRecipient[][] Changes(EpochRecipient[] roster) =>
+            [
+                roster.Select(r=>r==member?r with {PublicKey=removed.PublicKey}:r).ToArray(),
+                roster.Select(r=>r==member?r with {RecipientKey=removed.RecipientKey}:r).ToArray(),
+                roster.Select(r=>r==member?r with {Role="viewer"}:r).ToArray(),
+                [..roster,removed with {Device=Guid.NewGuid()}],
+                roster.Where(r=>r!=member).ToArray()
+            ];
+            string Confirm(RotationSnapshot displayed,string independent)
+            {
+                var screen=new RecipientReview(displayed.Vault,displayed.Epoch,displayed.Version,
+                    DeviceRotationWorkflow.RecipientDigest(displayed.Recipients));
+                if(screen.Confirm(null)!=null||screen.Confirm(" ")!=null)throw new InvalidDataException();
+                return screen.Confirm(independent)?.OwnerDigest??throw new InvalidDataException();
+            }
+            foreach (var target in new Guid?[] { null, victim.Device })
+            {
+                var expected=target is null?all:remaining;
+                var hash=DeviceRotationWorkflow.RecipientDigest(expected);
+                string?[] invalid=[null,hash,Review(4,target,expected),Review(3,survivor.Device,expected),
+                    DeviceRotationWorkflow.OperationDigest(Guid.NewGuid(),1,3,target,null,hash),
+                    DeviceRotationWorkflow.OperationDigest(input.Vault,2,3,target,null,hash),
+                    ..Changes(expected).Select(roster=>Review(3,target,roster))];
+                foreach(var wrong in invalid)
+                {
+                    try
+                    {
+                        await owner.Rotation.BeginOwnerAsync(owner.Profile,owner.Device,snapshot.Version,target,
+                            owner.Engine.Active!,ct,reviewedDigest:wrong is null?null:Confirm(snapshot,wrong));
+                        throw new InvalidOperationException("Unreviewed recipient accepted");
+                    }
+                    catch(InvalidDataException) when(owner.Journal is null&&monitor.Published==0) { }
+                }
+            }
+            await owner.Rotation.BeginOwnerAsync(owner.Profile,owner.Device,snapshot.Version,victim.Device,owner.Engine.Active!,ct,
+                reviewedDigest:Confirm(snapshot,Review(3,victim.Device,remaining)));
+            await Command(new{pauseAdvance=true});
+            var inFlight=healthy.ReserveAsync(ct);
+            await Command(new{waitAdvance=true});
             await Command(new{lose="/sync/v1/rotation/begin"});
             try{await owner.Rotation.ResumeOwnerAsync(owner.Profile,owner.Device,owner.Engine,ct);throw new InvalidOperationException("Lost begin reply not observed");}catch(HttpRequestException){}
+            await Command(new{releaseAdvance=true});
+            try{await inFlight;throw new InvalidOperationException("Retired authority returned nonce");}catch(NonceReservationUnavailableException){}
+            await Command(new{checkRetired=true});
+            Console.WriteLine("PASS healthy writer reached retired DynamoDB Local row with unused budget and received no nonce");
             // A second instance retains identity and credentials but has lost its journal.
             // Only the original participant can subsequently resume this operation.
             var missing = Client(owner.Profile, owner.Identity, owner.State);
@@ -90,8 +152,24 @@ internal static class RotationInteropCheck
                 !(await missing.Rotation.InspectAsync(owner.Profile, ct)).Rotating)
                 throw new InvalidOperationException("Missing journal bypassed the rotation barrier");
             owner=Restart(owner);
-            try{await writer.ReserveAsync(ct);throw new InvalidOperationException("Retired key reserved nonce");}catch(NonceReservationUnavailableException){}
+            var original=JsonSerializer.Deserialize(owner.Journal!,RotationJson.Default.ProtectedRotation)!;
+            async Task RejectResume(ProtectedRotation saved,EpochRecipient[]? substitution)
+            {
+                owner.Journal=JsonSerializer.Serialize(saved,RotationJson.Default.ProtectedRotation);
+                monitor.Substitution=substitution;
+                try {await owner.Rotation.ResumeOwnerAsync(owner.Profile,owner.Device,owner.Engine,ct);throw new InvalidOperationException("Unreviewed plan accepted");}
+                catch(InvalidDataException) when(monitor.Published==0 && monitor.Substitution is null) { }
+                if(JsonSerializer.Deserialize(owner.Journal!,RotationJson.Default.ProtectedRotation)!.Packets?.Length!=0)
+                    throw new InvalidDataException("Premature packet creation");
+            }
+            await RejectResume(original with {ReviewFormat=0},null);
+            await RejectResume(original with {ReviewedDigest=null},null);
+            await RejectResume(original with {Revoke=survivor.Device},null);
+            foreach(var change in Changes(remaining))await RejectResume(original,change);
+            monitor.Substitution=remaining.Reverse().ToArray();
             await owner.Rotation.ResumeOwnerAsync(owner.Profile,owner.Device,owner.Engine,ct);
+            if(monitor.Published!=1)throw new InvalidDataException();
+            Console.WriteLine("PASS independent recipient review, changed keys, role, scope, target, membership and cold plan rejection before publish");
             if (!(await owner.Rotation.InspectAsync(owner.Profile, ct)).Rotating || owner.Engine.Active is not null)
                 throw new InvalidOperationException("Missing recipient receipt activated the new epoch");
             await Command(new{lose="/sync/v1/rotation/receipt"});
@@ -118,9 +196,13 @@ internal static class RotationInteropCheck
             if(nonces.Select(Convert.ToHexString).Distinct().Count()!=3)throw new InvalidDataException("Nonce reused");
             await otherWriter.ReserveAsync(ct); // Fourth key-wide use, despite a different writer slot.
             try{await otherWriter.ReserveAsync(ct);throw new InvalidOperationException("Aggregate budget exceeded");}catch(NonceReservationUnavailableException){}
+            // The negative matrix and three complete rotations together exceed
+            // one ingress bucket. Keep the actual 60/minute limit intact.
+            await Task.Delay(TimeSpan.FromMilliseconds(60100-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()%60000),ct);
             var secondCommitment=owner.Engine.Active!.KeyCommitment;
             var secondSnapshot=await owner.Rotation.InspectAsync(owner.Profile,ct);
-            await owner.Rotation.BeginOwnerAsync(owner.Profile,owner.Device,secondSnapshot.Version,null,owner.Engine.Active!,ct);
+            await owner.Rotation.BeginOwnerAsync(owner.Profile,owner.Device,secondSnapshot.Version,null,owner.Engine.Active!,ct,
+                reviewedDigest:Confirm(secondSnapshot,Review(5,null,remaining)));
             await owner.Rotation.ResumeOwnerAsync(owner.Profile,owner.Device,owner.Engine,ct);
             await survivor.Rotation.CheckDeviceAsync(survivor.Profile,survivor.Device,survivor.Engine,ct);
             await owner.Rotation.ResumeOwnerAsync(owner.Profile,owner.Device,owner.Engine,ct);
@@ -132,7 +214,7 @@ internal static class RotationInteropCheck
             var recoverySnapshot=await owner.Rotation.InspectAsync(owner.Profile,ct);
             var replacement=Guid.NewGuid().ToString("D");
             await owner.Rotation.BeginOwnerAsync(owner.Profile,owner.Device,recoverySnapshot.Version,null,owner.Engine.Active!,ct,
-                replacement,DeviceRotationWorkflow.RecipientDigest(recoverySnapshot.Recipients));
+                replacement,Confirm(recoverySnapshot,Review(7,null,remaining,replacement)));
             var recovery=JsonSerializer.Deserialize(owner.Journal!,RotationJson.Default.ProtectedRotation)!.Recovery!;
             if(recovery.Devices.Contains(victim.Device)||recovery.Devices.Length!=2)throw new InvalidDataException();
             await survivor.Rotation.StageReceiverRecoveryAsync(survivor.Profile,survivor.Device,recovery,survivor.Engine.Active!,ct);
@@ -170,8 +252,23 @@ internal static class RotationInteropCheck
     private sealed class Transport(Uri target):HttpMessageHandler
     {
         private readonly HttpMessageInvoker inner=new(new HttpClientHandler{AllowAutoRedirect=false,UseProxy=false,UseCookies=false});
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
-        {if(request.RequestUri!.Scheme!="https"||request.RequestUri.Host is not("sync.example" or "nonce.example"))throw new InvalidDataException();request.RequestUri=new Uri(target,request.RequestUri.PathAndQuery);return inner.SendAsync(request,ct);}
+        internal int Published;
+        internal EpochRecipient[]? Substitution;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
+        {
+            if(request.RequestUri!.Scheme!="https"||request.RequestUri.Host is not("sync.example" or "nonce.example"))throw new InvalidDataException();
+            request.RequestUri=new Uri(target,request.RequestUri.PathAndQuery);
+            if(request.RequestUri.AbsolutePath=="/sync/v1/rotation/publish")Published++;
+            var response=await inner.SendAsync(request,ct);
+            if(Substitution is {} changed&&request.RequestUri.AbsolutePath=="/sync/v1/rotation/begin"&&response.IsSuccessStatusCode)
+            {
+                var plan=await response.Content.ReadFromJsonAsync(RotationJson.Default.RotationPlan,ct)??throw new InvalidDataException();
+                response.Content.Dispose();
+                response.Content=JsonContent.Create(plan with {Recipients=changed},RotationJson.Default.RotationPlan);
+                Substitution=null;
+            }
+            return response;
+        }
         protected override void Dispose(bool disposing){if(disposing)inner.Dispose();base.Dispose(disposing);}
     }
 }

@@ -30,6 +30,7 @@ public sealed class SyncJournal
     private readonly string connectionString;
     private readonly (string Origin, string Vault, string Device) scope;
     public SyncScope Scope { get; }
+    internal Action? BeforeCommit { private get; init; }
 
     public SyncJournal(string databasePath, Uri origin, Guid vault, Guid device)
     {
@@ -70,6 +71,11 @@ public sealed class SyncJournal
             throw new InvalidDataException("Unsupported sync journal version.");
 
         VerifyScope(transaction);
+        Execute(transaction, """
+            CREATE TABLE IF NOT EXISTS applied_pages (singleton INTEGER PRIMARY KEY, number INTEGER NOT NULL);
+            INSERT OR IGNORE INTO applied_pages VALUES(1,0);
+            CREATE UNIQUE INDEX IF NOT EXISTS revision_operations ON revisions(json_extract(CAST(body AS TEXT),'$.operationId'));
+            """);
         transaction.Commit();
     }
 
@@ -82,13 +88,17 @@ public sealed class SyncJournal
     public IReadOnlyList<SyncRevision> ReadHeads(Guid record) => Read(transaction => ReadHeads(transaction, record));
 
     /// <summary>Commits a locally sealed revision and its outbox entry together.</summary>
-    public void CommitLocal(SyncRevision revision)
+    public void CommitLocal(SyncRevision revision) => CommitLocal(revision, false);
+
+    // Offline edits can still refer to the displayed parent when a pull has
+    // already committed a competing child. Never rebase them onto unseen heads.
+    internal void CommitLocal(SyncRevision revision, bool concurrentEdit)
     {
         Validate(revision);
         Write(transaction =>
         {
             var expected = ReadHeads(transaction, revision.RecordId).Select(head => head.RevisionId).Order();
-            if (!expected.SequenceEqual(revision.ParentRevisions.Order()))
+            if ((!concurrentEdit || revision.ParentRevisions.Length != 1) && !expected.SequenceEqual(revision.ParentRevisions.Order()))
                 throw new InvalidOperationException("The record changed after its heads were read.");
 
             var body = JsonSerializer.SerializeToUtf8Bytes(revision, SyncStorageJson.Default.SyncRevision);
@@ -190,10 +200,63 @@ public sealed class SyncJournal
 
     public PendingSyncAcknowledgement? ReadPendingAcknowledgement() => Read(ReadAcknowledgement);
 
-    /// <summary>Used after a matching success, or a confirmed expiry followed by a fresh pull.</summary>
-    public bool FinishAcknowledgement(PendingSyncAcknowledgement pending) => Write(transaction =>
-        Execute(transaction, "DELETE FROM pending_ack WHERE cursor=$cursor AND id=$id",
-            ("$cursor", pending.Cursor), ("$id", Id(pending.IdempotencyKey))) == 1);
+    /// <summary>Used only after a matching successful ACK.</summary>
+    public bool FinishAcknowledgement(PendingSyncAcknowledgement pending) =>
+        FinishAcknowledgement(pending, AcknowledgementResult.Committed);
+
+    internal bool FinishAcknowledgement(PendingSyncAcknowledgement pending, AcknowledgementResult result) => Write(transaction =>
+    {
+        if (result is not (AcknowledgementResult.Committed or AcknowledgementResult.CursorExpired)) return false;
+        if (Execute(transaction, "DELETE FROM pending_ack WHERE cursor=$cursor AND id=$id",
+            ("$cursor", pending.Cursor), ("$id", Id(pending.IdempotencyKey))) != 1) return false;
+        // ADR-018: expiry retires the request, but only 204 advances progress.
+        if (result == AcknowledgementResult.Committed)
+            Execute(transaction, "UPDATE applied_pages SET number=number+1");
+        return true;
+    });
+
+    internal long AppliedPages => Read(tx =>
+    {
+        using var cmd = Command(tx, "SELECT number FROM applied_pages WHERE singleton=1");
+        return (long)cmd.ExecuteScalar()!;
+    });
+
+    internal SyncRevision? Find(Guid revision) => Read(tx =>
+    {
+        using var cmd = Command(tx, "SELECT body FROM revisions WHERE id=$id", ("$id", Id(revision)));
+        return cmd.ExecuteScalar() is byte[] body ? ParseRevision(body) : null;
+    });
+
+    // Display-only count before reconnecting. Never use unverified scope for dispatch.
+    internal static int CountWaiting(string path)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false
+        }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT (SELECT COUNT(*) FROM outbox WHERE accepted=0) + (SELECT COUNT(*) FROM pending_ack)";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    internal bool IsLocal(Guid revision) => Read(tx =>
+    {
+        using var cmd = Command(tx, "SELECT 1 FROM outbox WHERE revision=$id", ("$id", Id(revision)));
+        return cmd.ExecuteScalar() is not null;
+    });
+
+    internal List<SyncRevision> AllHeads() => Read(tx =>
+    {
+        using var cmd = Command(tx, """
+            SELECT body FROM revisions r WHERE NOT EXISTS (SELECT 1 FROM parents p WHERE p.parent=r.id)
+            ORDER BY record,id
+            """);
+        using var rows = cmd.ExecuteReader();
+        var result = new List<SyncRevision>();
+        while (rows.Read()) result.Add(ParseRevision(rows.GetFieldValue<byte[]>(0)));
+        return result;
+    });
 
     private SqliteConnection Open()
     {
@@ -219,6 +282,7 @@ public sealed class SyncJournal
         using var transaction = connection.BeginTransaction(deferred: false);
         VerifyScope(transaction);
         T value = action(transaction);
+        BeforeCommit?.Invoke();
         transaction.Commit();
         return value;
     }

@@ -119,6 +119,17 @@ test('receipt does not issue access; enrollment and token registration survive e
   f.reopen();
   assert.deepEqual(c.issue(),result);
 });
+test('cold retry beyond both TTLs returns only the original committed grant',t=>{
+  const f=prepare(t),p=f.approved();
+  f.a.enrollment.receipt(p.receipt);
+  const retry=()=>f.a.enrollment.enroll(f.vault,p.idempotency,p.receipt.enrollmentToken,p.body);
+  const first=retry();
+  assert.equal(first.status,201);
+  f.tick(301_000);
+  f.reopen();
+  assert.deepEqual(retry(),{status:200,body:first.body});
+  assert.throws(()=>f.a.enrollment.enroll(f.vault,randomUUID(),p.receipt.enrollmentToken,p.body),/conflicting_enrollment/);
+});
 test('wrong receipt key/secret/token and malformed envelope cannot consume enrollment',t=>{
   const f=prepare(t),p=f.approved();
   assert.throws(()=>f.a.enrollment.offer({...p.offer,packet:'AA'},f.ownerToken));
@@ -180,6 +191,32 @@ test('retiring expired pending proofs does not allow an old signature to authent
   f.a.enrollment.register({...fresh,token:pending.token,signature:signature(f.receiver.privateKey,credentialTranscript(fresh))});
   assert.equal(f.a.verifyDevice(pending.token).device,p.body.deviceId);
 });
+test('only committed final expiry with an exact binding allows a terminal decision',t=>{
+  const f=prepare(t),p=f.approved();
+  f.a.enrollment.receipt(p.receipt);
+  f.tick(301_000);
+  f.reopen();
+  const retry=(body=p.body,token=p.receipt.enrollmentToken)=>f.a.enrollment.enroll(f.vault,p.idempotency,token,body);
+  const denied=e=>e.status===403&&e.code==='enrollment_unavailable';
+  const expired=e=>e.status===410&&e.code==='enrollment_expired';
+  assert.throws(()=>retry({...p.body,deviceBinding:spki(f.owner.publicKey)}),denied);
+  assert.throws(()=>retry({...p.body,deviceId:randomUUID()}),denied);
+  assert.throws(()=>retry(p.body,randomBytes(32).toString('base64url')),denied);
+  const db=new DatabaseSync(f.database);
+  try{
+    db.exec("DELETE FROM device_pairing_key_requests; CREATE TRIGGER reject_expiry BEFORE UPDATE OF enrollment_expires ON enrollment_offers BEGIN SELECT RAISE(ABORT,'rollback expiry'); END");
+    assert.throws(()=>retry(),/rollback expiry/);
+    assert.ok(db.prepare('SELECT enrollment_expires AS t FROM enrollment_offers').get().t>0);
+    db.exec('DROP TRIGGER reject_expiry');
+    assert.throws(()=>retry(),expired);
+    assert.equal(db.prepare('SELECT enrollment_expires AS t FROM enrollment_offers').get().t,0);
+    f.reopen();
+    assert.throws(()=>retry(),expired);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM scopes WHERE device=?').get(p.body.deviceId).n,0);
+    db.exec('UPDATE enrollment_offers SET body_hash=NULL');
+    assert.throws(()=>retry(),denied);
+  }finally{db.close();}
+});
 test('new epoch or one-use expiry cannot silently reuse the previous receipt/key verification',t=>{
   const f=prepare(t),p=f.approved();f.a.enrollment.receipt(p.receipt);f.tick(60_000);
   assert.throws(()=>f.a.enrollment.enroll(f.vault,p.idempotency,p.receipt.enrollmentToken,p.body));
@@ -194,6 +231,55 @@ test('new epoch or one-use expiry cannot silently reuse the previous receipt/key
   f.a.pair('proof',{...scope,signature:signature(f.receiver.privateKey,pairTranscript('receiver-proof',c))},null);
   const fingerprint=digest(`SecurePassword pairing keys v2\n${c.publicKey}\n${c.recipientKey}`).toString('hex');
   assert.throws(()=>f.a.pair('review',{...scope,fingerprint},f.ownerToken),error=>error.status===403);
+});
+test('wire problems from the real handler are sanitized and throttles include seconds',async t=>{
+  const f=prepare(t),p=f.approved();
+  let free=Infinity;
+  const api=createSyncHandler({enabled:true,verifyDevice:f.a.verifyDevice,pair:f.a.pair,enrollment:f.a.enrollment,
+    now:f.options.now,getFreeBytes:()=>free,rateLimit:3});
+  const server=createServer((req,res)=>api.handle(req,res));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));api.close();});
+  const url='http://127.0.0.1:'+server.address().port+'/sync/v1/';
+  async function check(path,data,status,code,seconds=null,token=f.ownerToken){
+    const response=await fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json',
+      'X-SecurePassword-Client-Version':'1.2.0','Idempotency-Key':randomUUID(),Authorization:'Bearer '+token},
+      body:JSON.stringify(data)});
+    const media=response.headers.get('content-type'),retry=response.headers.get('retry-after');
+    assert.equal(response.status,status);
+    assert.equal(media,'application/problem+json');
+    assert.equal(retry,seconds===null?null:String(seconds));
+    const raw=await response.text();
+    const problem=JSON.parse(raw);
+    // Nothing from the input, including a token or key, is permitted in the output.
+    assert.ok(Object.keys(problem).sort().join(',')==='code,status,title,type'&&problem.type==='about:blank'&&
+      problem.title===code&&problem.code===code&&problem.status===status);
+    if(process.env.SP056_CAPTURE_PROBLEMS==='1')
+      console.log('SP056-WIRE '+JSON.stringify({path:'/sync/v1/'+path.replace(f.vault,'{vaultId}'),status,media,retry,raw}));
+  }
+  await check('pairing/receipt',{secret:'synthetic-canary'},400,'invalid_request');
+  await check('pairing/receipt',{...p.receipt,secret:randomBytes(32).toString('base64url')},403,'enrollment_unavailable');
+  f.a.enrollment.receipt(p.receipt);
+  const changed={...p.receipt,enrollmentToken:randomBytes(32).toString('base64url')};
+  changed.signature=signature(f.receiver.privateKey,enrollmentReceiptTranscript(changed));
+  await check('pairing/receipt',changed,409,'conflicting_receipt');
+  const ack='vaults/'+f.vault+'/acknowledgements',page={cursor:'expired'};
+  await check(ack,page,410,'cursor_expired');
+  free=0;
+  await check(ack,page,503,'temporarily_unavailable');
+  await check(ack,page,503,'temporarily_unavailable');
+  await check(ack,page,429,'rate_limited',40);
+  const proofs=Array.from({length:8},()=>f.credential(f.device,f.owner.privateKey));
+  await check('credentials/challenge',{origin,vault:f.vault,device:f.device,epoch:1,
+    requestId:randomUUID(),tokenHash:digest('canary').toString('base64url')},429,'rate_limited',55);
+  for(const proof of proofs.slice(0,7))proof.issue();
+  await check('credentials/register',proofs[7].body,429,'rate_limited',295);
+  const pairing=()=>({version:2,origin,vault:f.vault,requestId:randomUUID(),
+    publicKey:spki(f.receiver.publicKey),recipientKey:f.options.enrollment.owners[0].recipientKey});
+  for(let i=1;i<128;i++)f.a.pair('challenge',pairing(),null);
+  await check('pairing/challenge',pairing(),429,'rate_limited',300);
+  f.tick(60_001);
+  await check('vaults/'+f.vault+'/devices',p.body,410,'enrollment_expired',null,p.receipt.enrollmentToken);
 });
 test('all opt-in enrollment methods declared by runtime OpenAPI execute through the actual HTTP handler',async t=>{
   const f=prepare(t),p=f.approved('viewer');

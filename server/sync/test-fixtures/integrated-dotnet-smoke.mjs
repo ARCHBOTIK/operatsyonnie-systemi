@@ -12,16 +12,18 @@ import {openDeviceAuthority} from '../device-access.mjs';
 import {createSyncHandler} from '../handler.mjs';
 
 const clientDll = process.argv[2];
+let fault,tokenForOtherVault;
 if (!clientDll) throw new Error('Provide the compiled IntegratedSyncSmoke.dll path.');
 const fixtureDir = await mkdtemp(join(tmpdir(), 'sp-integration-'));
 const database = join(fixtureDir,'sync.sqlite');
 const rights = ['read','write','ack'];
 const vault = randomUUID(), a = randomUUID(), b = randomUUID();
 const authority = openDeviceAuthority({database:join(fixtureDir,'test-authority.sqlite')});
-let sync, server, child, watchdog;
+let sync, server, child, watchdog, clockOffset = -901_000; // advance the API clock to real time without extending fixture credentials
 try {
   for (const device of [a,b]) authority.registerVerifiedDevice(vault,device,{rights,keyEpoch:1});
   const tokenA = authority.mintForVerifiedDevice(vault,a,{rights});
+  tokenForOtherVault=tokenA;
   const tokenB = authority.mintForVerifiedDevice(vault,b,{rights});
   await startServer(0);
   child = spawn('dotnet',[clientDll],{stdio:['pipe','pipe','inherit']});
@@ -111,6 +113,34 @@ try {
     assert.ok(advanced > 0);
     assert.deepEqual(readLocal(received,'SELECT id,cursor FROM pending_ack'),pending);
     await recoveryChild('resume-receive',0,'PASS durable page restored before acknowledgement',received,fixtureKey);
+    for (const mode of ['ttl', 'restart']) {
+      const device = randomUUID();
+      authority.registerVerifiedDevice(crashVault,device,{rights,keyEpoch:1});
+      context.deviceB = device;
+      context.tokenB = authority.mintForVerifiedDevice(crashVault,device,{rights});
+      const file = join(fixtureDir,mode+'.sqlite');
+      await recoveryChild('stage-receive',42,'',file,fixtureKey);
+      if (mode === 'ttl') clockOffset += 901_000;
+      else {
+        await new Promise(resolve => server.close(resolve));
+        sync.close();
+        await startServer(port);
+      }
+      if(mode==='ttl'){
+        const saved=readLocal(file,'SELECT id,cursor FROM pending_ack');
+        for(fault of ['blocked-403','blocked-503','bad-problem','unknown-code']){
+          await recoveryChild(fault,0,'PASS pending preserved',file,fixtureKey);
+          assert.deepEqual(readLocal(file,'SELECT id,cursor FROM pending_ack'),saved);
+          assert.equal(readProgress.get(crashVault,device),undefined);
+        }
+        fault=undefined;
+        console.log('PASS 403, 503, corrupted and unknown 410 preserved pending ACK');
+      }
+      await recoveryChild('expired-receive',0,'PASS expired cursor recovered',file,fixtureKey);
+      assert.equal(readProgress.get(crashVault,device)?.seq,advanced);
+      assert.equal(readLocal(file,'SELECT count(*) AS n FROM revisions').n,1);
+      console.log('PASS expired cursor with '+mode+' and cold client restart');
+    }
     fixtureKey.fill(0);
     assert.equal(readProgress.get(crashVault,reader)?.seq,advanced);
     assert.equal(readLocal(received,'SELECT id FROM pending_ack'),undefined);
@@ -146,8 +176,19 @@ try {
 }
 
 async function startServer(port) {
-  sync = createSyncHandler({enabled:true, database, verifyDevice:authority.verifyDevice});
+  sync = createSyncHandler({enabled:true, database, verifyDevice:authority.verifyDevice, now:()=>Date.now()+clockOffset,
+    getFreeBytes:()=>fault==='blocked-503'?0:Infinity});
   server = createServer(async (req,res) => {
+    if(fault==='blocked-403')req.headers.authorization='Bearer '+tokenForOtherVault;
+    if(fault==='bad-problem'||fault==='unknown-code'){
+      const end=res.end.bind(res);
+      res.end=body=>{
+        assert.equal(res.statusCode,410);
+        const value=body.toString();
+        // Same byte count as the real response to preserve Content-Length.
+        return end(fault==='bad-problem'?'!'+value.slice(1):value.replaceAll('cursor_expired','cursor_unknown'));
+      };
+    }
     if (!await sync.handle(req,res)) { res.writeHead(404); res.end(); }
   });
   server.listen(port,'127.0.0.1');

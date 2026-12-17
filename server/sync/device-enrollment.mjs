@@ -179,8 +179,8 @@ export function prepareDeviceEnrollment(db,{origin,owners},pairing,tx,clock,nonc
         if(r.vault!==b.vault||o.epoch!==b.epoch||!timingSafeEqual(hash(secret),o.commitment)||
           !proves(r.public_key,enrollmentReceiptTranscript(b),b.signature))throw denied();
         if(o.enrollment_hash&&!timingSafeEqual(o.enrollment_hash,h))throw new SyncProblem(409,'conflicting_receipt');
-        if(!o.enrollment_hash)q('UPDATE enrollment_offers SET enrollment_hash=?,enrollment_expires=? WHERE request=?')
-          .run(h,Math.min(t+60_000,r.expires),r.id);
+        if(!o.enrollment_hash)q('UPDATE enrollment_offers SET enrollment_hash=?,enrollment_expires=?,body_hash=? WHERE request=?')
+          .run(h,Math.min(t+60_000,r.expires),hash(JSON.stringify([o.device,r.public_key,1])),r.id);
         const current=saved(r.id);
         if(current.enrollment_expires<=t)throw denied();
         return {requestId:r.id,deviceId:o.device,expiresAt:current.enrollment_expires};
@@ -189,7 +189,7 @@ export function prepareDeviceEnrollment(db,{origin,owners},pairing,tx,clock,nonc
     enroll(vault,key,token,b) {
       if(!id(vault)||!id(key)||!fields(b,['deviceId','deviceBinding','schemaVersion'])||!id(b.deviceId)||b.schemaVersion!==1)throw invalid();
       const h=tokenHash(token),bodyHash=hash(JSON.stringify([b.deviceId,b.deviceBinding,b.schemaVersion]));
-      return tx(()=>{
+      const result=tx(()=>{
         const t=instant(),o=q('SELECT * FROM enrollment_offers WHERE enrollment_hash=?').get(h);
         if(!o||o.vault!==vault||o.device!==b.deviceId)throw denied();
         if(o.enrollment_id) {
@@ -198,10 +198,20 @@ export function prepareDeviceEnrollment(db,{origin,owners},pairing,tx,clock,nonc
           if(o.idempotency!==key||!timingSafeEqual(o.body_hash,bodyHash))throw new SyncProblem(409,'conflicting_enrollment');
           return {status:200,body:{deviceId:o.device,enrollmentId:o.enrollment_id}};
         }
+        if(!Number.isSafeInteger(o.enrollment_expires)||scope(vault,o.device)||identity(vault,o.device))throw denied();
+        if(o.body_hash&&!timingSafeEqual(o.body_hash,bodyHash))throw denied();
+        if(o.enrollment_expires<=t){
+          // Legacy uncommitted offers may lack the binding. Never infer it from
+          // a recycled request ID after the original pairing row was pruned.
+          if(!o.body_hash)throw denied();
+          const expiry=q('UPDATE enrollment_offers SET enrollment_expires=0 WHERE request=? AND enrollment_id IS NULL AND enrollment_expires<=?')
+            .run(o.request,t);
+          if(expiry.changes!==1)throw denied();
+          return new SyncProblem(410,'enrollment_expired');
+        }
         const {r}=offered(o.request,t);
         if(b.deviceBinding!==r.public_key)throw denied();
-        if(o.enrollment_expires<=t||scope(vault,o.device)||
-          q('SELECT COUNT(*) AS n FROM scopes WHERE vault=? AND revoked=0').get(vault).n>=256)throw denied();
+        if(q('SELECT COUNT(*) AS n FROM scopes WHERE vault=? AND revoked=0').get(vault).n>=256)throw denied();
         const enrollmentId=randomUUID(),rights=o.role==='editor'?['ack','read','write']:['ack','read'];
         q('INSERT INTO scopes(vault,device,rights,epoch) VALUES(?,?,?,?)').run(vault,o.device,JSON.stringify(rights),o.epoch);
         q('INSERT INTO enrolled_identities VALUES(?,?,?,?,?,?)').run(vault,o.device,o.subject,r.public_key,r.recipient_key,o.role);
@@ -210,6 +220,9 @@ export function prepareDeviceEnrollment(db,{origin,owners},pairing,tx,clock,nonc
         q('UPDATE enrollment_genesis SET version=version+1 WHERE vault=?').run(vault);
         return {status:201,body:{deviceId:o.device,enrollmentId}};
       });
+      // Throw outside tx: a failed COMMIT must never be reported as terminal.
+      if(result instanceof SyncProblem)throw result;
+      return result;
     },
     challenge(b) {
       if(!fields(b,['origin','vault','device','epoch','requestId','tokenHash'])||b.origin!==origin||
@@ -229,8 +242,8 @@ export function prepareDeviceEnrollment(db,{origin,owners},pairing,tx,clock,nonc
           if(c.epoch!==b.epoch||!timingSafeEqual(c.token_hash,h)||c.expires<=t)throw denied();
         } else {
           // A bounded active challenge budget per device, in addition to ingress rate limits.
-          if(q('SELECT COUNT(*) AS n FROM credential_proofs WHERE vault=? AND device=? AND expires>?').get(b.vault,b.device,t).n>=8)
-            throw new SyncProblem(429,'rate_limited');
+          const proofs=q('SELECT COUNT(*) AS n,MIN(expires) AS first FROM credential_proofs WHERE vault=? AND device=? AND expires>?').get(b.vault,b.device,t);
+          if(proofs.n>=8)throw new SyncProblem(429,'rate_limited',Math.ceil((proofs.first-t)/1000));
           const challengeId=randomUUID();
           q('INSERT INTO credential_proofs(id,vault,device,epoch,challenge,expires,token_hash,request) VALUES(?,?,?,?,?,?,?,?)')
             .run(challengeId,b.vault,b.device,b.epoch,randomBytes(32).toString('base64url'),t+60_000-issueMarginMs,h,b.requestId);
@@ -265,8 +278,8 @@ export function prepareDeviceEnrollment(db,{origin,owners},pairing,tx,clock,nonc
         }
         const expires=t+5*60_000-issueMarginMs;
         q('DELETE FROM device_credentials WHERE expires<=?').run(t);
-        if(q('SELECT COUNT(*) AS n FROM device_credentials WHERE vault=? AND device=?').get(b.vault,b.device).n>=8)
-          throw new SyncProblem(429,'rate_limited');
+        const credentials=q('SELECT COUNT(*) AS n,MIN(expires) AS first FROM device_credentials WHERE vault=? AND device=?').get(b.vault,b.device);
+        if(credentials.n>=8)throw new SyncProblem(429,'rate_limited',Math.ceil((credentials.first-t)/1000));
         q('INSERT INTO device_credentials VALUES(?,?,?,?,?)').run(h,b.vault,b.device,s.rights,expires);
         q('INSERT INTO credential_epochs VALUES(?,?)').run(h,g.epoch);
         q('UPDATE credential_proofs SET consumed=1,token_expires=? WHERE id=?').run(expires,c.id);

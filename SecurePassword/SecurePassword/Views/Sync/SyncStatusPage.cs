@@ -6,6 +6,7 @@ internal sealed class SyncStatusPage : ContentPage
     private readonly Label heading = new() { FontSize = 22 };
     private readonly Label info = new();
     private readonly Label counters = new();
+    private readonly Button review = new() { Text = "Разобрать конфликт" };
     private readonly Button retry = new() { Text = "Повторить" };
     private readonly Button pause = new() { Text = "Пауза" };
     private readonly Button resume = new() { Text = "Продолжить" };
@@ -19,7 +20,28 @@ internal sealed class SyncStatusPage : ContentPage
 
     internal SyncStatusPage(VaultSessionService session, ISyncStatusSource? source = null)
     {
+        var runtime = (Application.Current as App)?.SyncRuntime;
+        source ??= runtime?.Scheduler;
         this.source = source;
+        var connect = new Button { Text = "Включить тестовый обмен", IsVisible = runtime is { Configured: false } };
+        connect.Clicked += async (_, _) =>
+        {
+            if (runtime is null || !session.IsAuthenticated || lifetime is null) return;
+            long generation = session.Generation;
+            if (await DisplayAlertAsync("Тестовая синхронизация",
+                "Только для синтетических данных. Передавать изменения этого хранилища в подтверждённый профиль?",
+                "Включить", "Отмена"))
+            {
+                await ActAsync(ct => runtime.EnableAsync(generation, ct));
+                connect.IsVisible = !runtime.Configured;
+            }
+        };
+        review.Clicked += async (_, _) =>
+        {
+            if (session.IsAuthenticated && source is History.IConflictReviewSource conflicts &&
+                Navigation.ModalStack.LastOrDefault() == this)
+                await Navigation.PushModalAsync(new History.ConflictReviewPage(conflicts));
+        };
         Title = "Состояние синхронизации";
         SemanticProperties.SetHeadingLevel(heading,SemanticHeadingLevel.Level1);
         var close = new Button { Text = "Закрыть" };
@@ -34,7 +56,7 @@ internal sealed class SyncStatusPage : ContentPage
             if (Navigation.ModalStack.LastOrDefault() == this) await Navigation.PopModalAsync();
         };
         retry.Clicked += async (_, _) => { if (source is not null) await ActAsync(source.RetryAsync); };
-        pause.Clicked += async (_, _) => { if (source is not null) await ActAsync(source.PauseAsync); };
+        pause.Clicked += async (_, _) => { if (source is not null && lifetime is not null) await source.PauseAsync(lifetime.Token); };
         resume.Clicked += async (_, _) => { if (source is not null) await ActAsync(source.ResumeAsync); };
         details.Clicked += async (_, _) =>
         {
@@ -47,7 +69,7 @@ internal sealed class SyncStatusPage : ContentPage
         Content = new ScrollView { Content = new VerticalStackLayout
         {
             Padding = 20, Spacing = 12,
-            Children = { heading, info, counters, retry, pause, resume, details, serverAddress, checkServer, serverResult, pairing, close }
+            Children = { heading, info, counters, connect, review, retry, pause, resume, details, serverAddress, checkServer, serverResult, pairing, close }
         } };
     }
 
@@ -109,7 +131,8 @@ internal sealed class SyncStatusPage : ContentPage
 
     private void Render()
     {
-        var current = source?.Read();
+        var current = (Application.Current as App)?.SyncRuntime is { Configured: false } ? null : source?.Read();
+        review.IsVisible = current?.Snapshot.Phase == SyncPrototype.Phase.Conflict;
         var report = SyncStatusText.Present(current?.Snapshot,current?.Paused == true);
         presented = report;
         heading.Text = report.Headline;
@@ -118,10 +141,13 @@ internal sealed class SyncStatusPage : ContentPage
         counters.Text = report.Pending is int pending
             ? $"Ожидают: {pending}\nПоследнее подтверждение: {report.LastConfirmed?.ToLocalTime().ToString("g") ?? "нет"}"
             : string.Empty;
-        retry.IsVisible = report.CanRetry;
-        pause.IsVisible = report.CanPause;
+        retry.Text = current?.Snapshot.Phase is SyncPrototype.Phase.Unauthorized or SyncPrototype.Phase.Blocked
+            ? "Проверить доступ заново" : "Повторить";
+        retry.IsVisible = current is { Paused: false } && !current.Value.Snapshot.WorkerActive && !review.IsVisible;
+        pause.IsVisible = current is { Paused: false };
         resume.IsVisible = current?.Paused == true;
-        retry.IsEnabled = pause.IsEnabled = resume.IsEnabled = !busy;
+        retry.IsEnabled = resume.IsEnabled = !busy;
+        pause.IsEnabled = true;
         details.IsVisible = report.DiagnosticCode is not null;
     }
 
