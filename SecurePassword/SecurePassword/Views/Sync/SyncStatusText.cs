@@ -14,6 +14,7 @@ internal sealed record SyncStatusText(string Headline, string NextStep, string? 
         var s = snapshot;
         var (headline, next, code, retry) = (s.Phase, s.Reason) switch
         {
+            (Phase.Conflict, "resolution-size") => ("Результат слишком большой", "Все версии сохранены. Выберите более короткую версию или другой набор полей.", "SIZE", false),
             (Phase.Conflict, "oversized") => ("Нужен выбор версии", "Разберите конфликт. Слишком большие записи сохранены только на устройстве.", "CONFLICT", false),
             (Phase.Conflict, _) => ("Нужен выбор версии", "Откройте конфликт и сравните версии.", "CONFLICT", false),
             (Phase.Blocked, "rotation") => ("Смена ключа", "Проверьте ротацию в подключении устройств. Очередь прежней эпохи сохранена.", "ROTATION", false),

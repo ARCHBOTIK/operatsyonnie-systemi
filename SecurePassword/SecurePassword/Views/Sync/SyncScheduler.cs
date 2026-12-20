@@ -188,6 +188,7 @@ internal sealed class SyncScheduler : ISyncStatusSource, IConflictReviewSource, 
         catch (NonceReservationUnavailableException) { detail = "nonce"; }
         catch (EpochChangedException) { detail = "rotation"; }
         catch (JournalRecoveryException) { detail = "journal"; }
+        catch (ResolutionSizeException) { outcome = Outcome.Conflict; detail = "resolution-size"; }
         catch (UnauthorizedAccessException) { outcome = Outcome.Unauthorized; }
         catch (HttpRequestException e) when (e.HttpRequestError == HttpRequestError.SecureConnectionError)
         { outcome = Outcome.TlsFailure; }

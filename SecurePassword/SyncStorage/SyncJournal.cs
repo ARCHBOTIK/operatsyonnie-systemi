@@ -22,7 +22,7 @@ internal sealed record SyncPushBody(int SchemaVersion, List<SyncRevision> Change
 internal sealed partial class SyncStorageJson : JsonSerializerContext { }
 
 /// <summary>Persists authenticated encrypted revisions for one server, vault and device.</summary>
-public sealed class SyncJournal
+public sealed partial class SyncJournal
 {
     private const int MaxBodyBytes = 4 * 1024 * 1024;
     private const int MaxEnvelopeCharacters = 349526;
@@ -84,11 +84,16 @@ public sealed class SyncJournal
             Execute(transaction, "INSERT OR IGNORE INTO journal_instance VALUES (1,$id)", ("$id", Id(id)));
         }
         VerifyScope(transaction);
-        Execute(transaction, """
-            CREATE TABLE IF NOT EXISTS applied_pages (singleton INTEGER PRIMARY KEY, number INTEGER NOT NULL);
-            INSERT OR IGNORE INTO applied_pages VALUES(1,0);
-            CREATE UNIQUE INDEX IF NOT EXISTS revision_operations ON revisions(json_extract(CAST(body AS TEXT),'$.operationId'));
-            """);
+        // Never repair or initialize missing metadata on an active journal.
+        if (version == 0 || instance is null)
+            Execute(transaction, """
+                CREATE TABLE IF NOT EXISTS applied_pages (singleton INTEGER PRIMARY KEY, number INTEGER NOT NULL);
+                INSERT OR IGNORE INTO applied_pages VALUES(1,0);
+                CREATE UNIQUE INDEX IF NOT EXISTS revision_operations ON revisions(json_extract(CAST(body AS TEXT),'$.operationId'));
+                CREATE TABLE IF NOT EXISTS journal_guard (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    generation INTEGER NOT NULL, viewer INTEGER NOT NULL CHECK(viewer IN (0,1)));
+                INSERT OR IGNORE INTO journal_guard VALUES(1,0,0);
+                """);
         guard?.Invoke();
         transaction.Commit();
     }
@@ -188,7 +193,14 @@ public sealed class SyncJournal
     });
 
     /// <summary>Verify each envelope before making the whole page and its pending ACK durable.</summary>
-    public PendingSyncAcknowledgement CommitPull(SyncPullPage page, Action<SyncRevision> authenticate) => Write(transaction =>
+    public PendingSyncAcknowledgement CommitPull(SyncPullPage page, Action<SyncRevision> authenticate)
+    {
+        ArgumentNullException.ThrowIfNull(authenticate);
+        return CommitPull(page, (revision, _) => authenticate(revision));
+    }
+
+    internal PendingSyncAcknowledgement CommitPull(SyncPullPage page,
+        Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate) => Write(transaction =>
     {
         ArgumentNullException.ThrowIfNull(authenticate);
         if (page.SchemaVersion != 1 || page.Changes is null || page.Changes.Length > MaxBatchItems ||
@@ -206,7 +218,7 @@ public sealed class SyncJournal
             size += body.Length + 1;
             if (size > MaxBodyBytes)
                 throw new InvalidDataException("The sync page exceeds the wire limit.");
-            authenticate(snapshot with { ParentRevisions = snapshot.ParentRevisions.ToArray() });
+            authenticate(snapshot with { ParentRevisions = snapshot.ParentRevisions.ToArray() }, id => Find(transaction, id));
             InsertRevision(transaction, snapshot, body);
         }
 
@@ -239,11 +251,13 @@ public sealed class SyncJournal
         return (long)cmd.ExecuteScalar()!;
     });
 
-    internal SyncRevision? Find(Guid revision) => Read(tx =>
+    internal SyncRevision? Find(Guid revision) => Read(tx => Find(tx, revision));
+
+    private static SyncRevision? Find(SqliteTransaction tx, Guid revision)
     {
         using var cmd = Command(tx, "SELECT body FROM revisions WHERE id=$id", ("$id", Id(revision)));
         return cmd.ExecuteScalar() is byte[] body ? ParseRevision(body) : null;
-    });
+    }
 
     // Display-only count before reconnecting. Never use unverified scope for dispatch.
     internal static int CountWaiting(string path)
@@ -299,9 +313,12 @@ public sealed class SyncJournal
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         VerifyScope(transaction);
+        var current = VerifyCheckpoint(transaction);
         T value = action(transaction);
         BeforeCommit?.Invoke();
+        var intent = PrepareCheckpoint(transaction, current);
         transaction.Commit();
+        if (intent is not null) checkpoint!.Promote(intent);
         return value;
     }
 
@@ -323,9 +340,11 @@ public sealed class SyncJournal
             ("$origin", scope.Origin), ("$vault", scope.Vault), ("$device", scope.Device));
         if (identity.ExecuteScalar() is null)
             throw new InvalidDataException("This journal belongs to a different sync scope.");
+        using var table = Command(transaction, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='journal_instance'");
+        if (instance is null && table.ExecuteScalar() is not null)
+            throw new InvalidDataException("Protected journal requires activation.");
         if (instance is Guid id)
         {
-            using var table = Command(transaction, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='journal_instance'");
             if (table.ExecuteScalar() is null) throw new InvalidDataException("Missing journal identity.");
             using var marker = Command(transaction, "SELECT id FROM journal_instance WHERE singleton=1");
             if (marker.ExecuteScalar() as string != Id(id)) throw new InvalidDataException("Journal instance changed.");

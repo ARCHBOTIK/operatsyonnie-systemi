@@ -1,3 +1,5 @@
+using SecurePassword.SyncStorage;
+
 namespace SecurePassword.Views.Sync;
 
 internal sealed class SyncStatusPage : ContentPage
@@ -172,7 +174,7 @@ internal sealed class SyncStatusPage : ContentPage
         string? failure = null;
         try { await action(ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (JournalRecoveryException) { failure = "Журнал отсутствует или заменён. Нужна сверка с владельцем. Согласие сохранено."; }
+        catch (JournalRecoveryException) { failure = "Актуальность журнала не подтверждена. Обмен остановлен до сверки с владельцем."; }
         catch (Exception) { failure = "Действие не подтверждено. Проверьте текущее состояние."; }
         finally
         {

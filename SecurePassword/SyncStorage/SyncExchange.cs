@@ -17,12 +17,19 @@ public sealed class SyncExchange
 {
     private readonly SyncJournal journal;
     private readonly ISyncChannel channel;
-    private readonly Action<SyncRevision> authenticate;
+    private readonly Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate;
     private readonly Func<CancellationToken, Task>? project;
     private readonly SemaphoreSlim gate = new(1, 1);
 
     public SyncExchange(SyncJournal journal, ISyncChannel channel, Action<SyncRevision> authenticate,
         Func<CancellationToken, Task>? project = null)
+        : this(journal, channel, (revision, _) => authenticate(revision), project)
+    {
+        ArgumentNullException.ThrowIfNull(authenticate);
+    }
+
+    internal SyncExchange(SyncJournal journal, ISyncChannel channel,
+        Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate, Func<CancellationToken, Task>? project)
     {
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(channel);
@@ -76,6 +83,7 @@ public sealed class SyncExchange
         var batch = journal.PreparePush();
         if (batch is null) return 0;
         ct.ThrowIfCancellationRequested();
+        journal.EnterRole(viewer: false);
         var receipt = await channel.SendAsync(batch, ct);
         ct.ThrowIfCancellationRequested();
         if (!journal.ConfirmPush(receipt)) throw new InvalidDataException("The push receipt does not match the journal.");
@@ -86,8 +94,10 @@ public sealed class SyncExchange
     {
         // A crash between journal commit and vault replacement leaves this same
         // pending ACK. Always redo idempotent projection before sending it.
+        journal.RequireFresh();
         if (project is not null) await project(ct);
         ct.ThrowIfCancellationRequested();
+        journal.RequireFresh();
         var outcome = await channel.AcknowledgeAsync(pending, ct);
         ct.ThrowIfCancellationRequested();
         if (outcome is not (AcknowledgementResult.Committed or AcknowledgementResult.CursorExpired) ||

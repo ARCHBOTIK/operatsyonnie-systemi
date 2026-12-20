@@ -77,6 +77,23 @@ public sealed class VaultSyncTests : IDisposable
             Notes.UpdateAndSave(new() { Id = n.Id, Content = text }, n.Sync!.Revision);
         }
 
+        internal void LegacyNote()
+        {
+            var path = Path.Combine(directory, "notes.dat");
+            var bytes = EncryptionFunctions.DecryptData(keys.GetDEK(), File.ReadAllBytes(path));
+            try
+            {
+                var json = System.Text.Json.Nodes.JsonNode.Parse(bytes)!.AsArray();
+                var row = json.Single()!;
+                row["Sync"]!.AsObject().Remove("ReadOnly");
+                row["Content"] = "old altered projection";
+                var old = JsonSerializer.SerializeToUtf8Bytes(json);
+                try { File.WriteAllBytes(path, EncryptionFunctions.EncryptData(keys.GetDEK(), old)); }
+                finally { CryptographicOperations.ZeroMemory(old); }
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+
         internal int? StopBeforeReservation;
         internal async Task<VaultSyncResult> Sync(ReviewPlan? plan = null, uint epoch = 1, bool viewer = false)
         {
@@ -730,6 +747,288 @@ public sealed class VaultSyncTests : IDisposable
         Assert.Equal(10, b.Journal.AllHeads().Count);
         Assert.Equal(0, b.Journal.PendingCount);
         Assert.Empty(b.Pushes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sp572LargePageIsAtomicAndReplaysAfterProjectionFailure(bool viewer)
+    {
+        for (int i = 0; i < 9; i++) a.Note($"initial-{i}");
+        await a.Sync();
+        await b.Sync();
+        foreach (var n in b.Notes.getAll().OrderBy(x => x.Id))
+            b.Notes.UpdateAndSave(new() { Id = n.Id, Content = n.Id == 9 ? "short" : new string('x', 245000) },
+                n.Sync!.Revision);
+        await b.Sync();
+        Assert.Equal(18, server.Count);
+        a.Restart();
+        FileWorker.TestingFailPointHook = (path, stage) =>
+        {
+            if (stage == AtomicWriteStage.BeforeCommit && path.EndsWith("notes.dat")) throw new IOException();
+        };
+        await Assert.ThrowsAsync<IOException>(() => a.Sync(viewer: viewer));
+        FileWorker.TestingFailPointHook = hook;
+        Assert.Equal(9, a.Cursor);
+        Assert.Single(a.Acks);
+        var pending = Assert.IsType<PendingSyncAcknowledgement>(a.Journal.ReadPendingAcknowledgement());
+        a.Restart();
+        await a.Sync(viewer: viewer);
+        Assert.Single(a.Acks, ack => ack == pending);
+        Assert.Equal(18, a.Cursor);
+        a.Cursor = 0; // Replay also exercises parents inside the page.
+        a.Restart();
+        await a.Sync(viewer: viewer);
+        Assert.Null(a.Journal.ReadPendingAcknowledgement());
+        Assert.Equal(9, a.Journal.AllHeads().Count);
+        Assert.Equal(8, a.Notes.getAll().Count(x => x.Content.Length == 245000));
+        Assert.Equal(server.Last().RecordId, Assert.Single(a.Notes.getAll(), x => x.Content == "short").Sync!.Record);
+        Assert.All(a.Notes.getAll(), x => Assert.Equal(viewer, x.Sync!.ReadOnly));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Sp572LargeJoinKeepsAllBranches(int stop)
+    {
+        a.Note("base");
+        await a.Sync();
+        var basis = server[0];
+        for (int i = 0; i < 9; i++)
+            server.Add(Incoming(basis.RecordId, [basis.RevisionId], new string((char)('a' + i), 261600)));
+        var snapshot = (await b.Sync()).Review!;
+        var plan = ConflictReview.Make(snapshot, ReviewAction.KeepVersion, server[9].RevisionId);
+        if (stop > 0)
+        {
+            b.StopBeforeReservation = stop;
+            await Assert.ThrowsAsync<NonceReservationUnavailableException>(() => b.Sync(plan));
+            b.Restart();
+            Assert.Equal(stop == 1 ? 9 : 4, b.Journal.AllHeads().Count);
+            b.StopBeforeReservation = null;
+            server.Add(Incoming(basis.RecordId, [basis.RevisionId], "late"));
+            var fresh = (await b.Sync()).Review!;
+            await Assert.ThrowsAsync<InvalidDataException>(() => b.Sync(plan));
+            plan = ConflictReview.Make(fresh, ReviewAction.KeepVersion, stop == 1 ? server[9].RevisionId :
+                fresh.Versions.Single(x => x.Source == VersionSource.ThisDevice).Revision);
+        }
+        await b.Sync(plan);
+        b.Restart();
+        await b.Sync();
+        var joins = server.Where(x => x.ParentRevisions.Length > 1).ToArray();
+        Assert.Equal(new[] { 6, stop == 0 ? 4 : 5 }, joins.Select(x => x.ParentRevisions.Length));
+        Assert.Equal(2, b.Reservations);
+        Assert.Contains(server[9].RevisionId, joins[0].ParentRevisions);
+        Assert.True(joins.SelectMany(x => x.ParentRevisions).ToHashSet().SetEquals(server.Skip(1).SkipLast(1).Select(x => x.RevisionId)));
+        Assert.Single(b.Journal.AllHeads());
+        Assert.Equal(new string('i', 261600), Assert.Single(b.Notes.getAll()).Content);
+    }
+
+    [Fact]
+    public async Task Sp572ImpossibleJoinPreservesBothVersions()
+    {
+        a.Note("base");
+        await a.Sync();
+        var basis = server[0];
+        server.Add(Incoming(basis.RecordId, [basis.RevisionId], new string('x', 261810)));
+        server.Add(Incoming(basis.RecordId, [basis.RevisionId], "small"));
+        var review = (await b.Sync()).Review!;
+        var plan = ConflictReview.Make(review, ReviewAction.KeepVersion, server[1].RevisionId);
+        var error = await Assert.ThrowsAsync<ResolutionSizeException>(() => b.Sync(plan));
+        Assert.Contains("size", error.Message);
+        b.Restart();
+        Assert.Equal(2, b.Journal.AllHeads().Count);
+        Assert.Equal(0, b.Reservations);
+        Assert.Equal(0, b.Journal.PendingCount);
+    }
+
+    [Theory]
+    [InlineData("reference")]
+    [InlineData("update")]
+    [InlineData("remove")]
+    [InlineData("delete")]
+    [InlineData("add")]
+    public async Task Sp572ViewerRepositoryRejectsMutation(string operation)
+    {
+        a.Note("remote");
+        await a.Sync();
+        await b.Sync(viewer: true);
+        var row = Assert.Single(b.Notes.getAll());
+        switch (operation)
+        {
+            case "reference":
+                row.ContentBytes![0] = 0;
+                row.Sync = null;
+                b.Notes.GetItemById(row.Id)!.Content = "changed";
+                b.Notes.Tracked().Single().Content = "changed";
+                break;
+            case "update":
+                Assert.Throws<InvalidOperationException>(() => b.Notes.Update(new() { Id = row.Id, Content = "changed" }));
+                break;
+            case "remove": Assert.Throws<InvalidOperationException>(() => b.Notes.Remove(row.Id)); break;
+            case "delete": Assert.Throws<InvalidOperationException>(b.Notes.DeleteDatabase); break;
+            case "add":
+                row.Id++;
+                Assert.Throws<InvalidOperationException>(() => b.Notes.Add(row));
+                break;
+        }
+        b.Notes.Save();
+        b.Restart();
+        Assert.Equal("remote", Assert.Single(b.Notes.getAll()).Content);
+        await b.Sync(viewer: true);
+        Assert.True(Assert.Single(b.Notes.getAll()).Sync!.ReadOnly);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Sp572LegacyViewerProtectsConflictingProjection(bool legacy)
+    {
+        a.Note("base");
+        await a.Sync();
+        await b.Sync();
+        if (legacy) b.LegacyNote();
+        b.Restart();
+        if (legacy) Assert.Throws<InvalidOperationException>(() => b.Change("before pull"));
+        var basis = server[0];
+        server.Add(Incoming(basis.RecordId, [basis.RevisionId], "left"));
+        server.Add(Incoming(basis.RecordId, [basis.RevisionId], "right"));
+        await b.Sync(viewer: true);
+        b.Restart();
+        Assert.Equal(2, b.Journal.AllHeads().Count);
+        var row = Assert.Single(b.Notes.getAll());
+        Assert.True(row.Sync!.ReadOnly);
+        Assert.Equal("base", row.Content);
+        Assert.Throws<InvalidOperationException>(() => b.Change("changed"));
+        Assert.Throws<InvalidOperationException>(() => b.Notes.RemoveAndSave(row.Id, row.Sync.Revision));
+    }
+
+    [Fact]
+    public async Task Sp572PromotionDoesNotPublishLocalIntent()
+    {
+        b.Note("local");
+        b.Denied = true;
+        await Assert.ThrowsAsync<HttpRequestException>(() => b.Sync());
+        var batch = b.Journal.PreparePush()!;
+        b.Denied = false;
+        await b.Sync(viewer: true);
+        b.Note("private");
+        b.Restart();
+        await Assert.ThrowsAsync<JournalRecoveryException>(() => b.Sync());
+        Assert.Empty(server);
+        Assert.Empty(b.Pushes);
+        Assert.Equal(1, b.Reservations);
+        Assert.Equal(batch.Body, b.Journal.PreparePush()!.Body);
+        Assert.Contains(b.Notes.getAll(), x => x.Content == "private");
+    }
+
+    [Theory]
+    [InlineData(261600, true)]
+    [InlineData(261770, false)]
+    public async Task Sp572AdaptiveFieldJoinNeverDropsASelectedSource(int length, bool fits)
+    {
+        a.Note("start");
+        await a.Sync();
+        var basis = server[0];
+        for (int i = 0; i < 9; i++)
+            server.Add(Incoming(basis.RecordId, [basis.RevisionId], new string((char)('a' + i), length)));
+        var review = (await b.Sync()).Review!;
+        var origins = ConflictReview.Fields(review.Kind).Select((field, i) => (field, i))
+            .ToDictionary(x => x.field, x => review.Heads[8 - x.i]);
+        var plan = ConflictReview.Make(review, ReviewAction.MergeFields, selected: origins);
+        if (!fits)
+        {
+            await Assert.ThrowsAsync<ResolutionSizeException>(() => b.Sync(plan));
+            Assert.Equal(0, b.Reservations);
+            Assert.Equal(9, b.Journal.AllHeads().Count);
+            Assert.Equal(0, b.Journal.PendingCount);
+            return;
+        }
+        await b.Sync(plan);
+        Assert.All(origins.Values, id => Assert.Contains(id, server[10].ParentRevisions));
+        Assert.Single(b.Journal.AllHeads());
+        Assert.Equal(2, b.Reservations);
+    }
+
+    [Fact]
+    public async Task Sp572StaleRepositoryCannotOverwriteViewerOrDeleteIt()
+    {
+        var stale = b.Notes;
+        Assert.Empty(stale.getAll());
+        b.Restart();
+        a.Note("received");
+        await a.Sync();
+        await b.Sync(viewer: true);
+        Assert.Throws<InvalidOperationException>(stale.Save);
+        Assert.Throws<InvalidOperationException>(stale.DeleteDatabase);
+        b.Restart();
+        Assert.Equal("received", Assert.Single(b.Notes.getAll()).Content);
+    }
+
+    [Fact]
+    public async Task Sp572ViewerCopiesAllCategoriesAndKeepsLocalChangesPrivate()
+    {
+        a.Passwords.AddAndSave(new() { Id = 1, Title = "synthetic", Login = "user", Password = "test" });
+        a.Cards.AddAndSave(new() { Id = 1, Title = "test", CardNumber = "000000000000", BankName = "demo" });
+        await a.Sync();
+        b.Note("before");
+        await b.Sync(viewer: true);
+        var password = Assert.Single(b.Passwords.getAll());
+        password.PasswordBytes![0] = 0;
+        var card = Assert.Single(b.Cards.getAll());
+        card.BankName = "changed";
+        Assert.Throws<InvalidOperationException>(() => b.Cards.UpdateAndSave(card, card.Sync!.Revision));
+        Assert.Throws<InvalidOperationException>(() => b.Passwords.RemoveAndSave(password.Id, password.Sync!.Revision));
+        b.Cards.Save();
+        b.Passwords.Save();
+        b.Change("after");
+        b.Restart();
+        await Assert.ThrowsAsync<JournalRecoveryException>(() => b.Sync());
+        Assert.Equal("test", Assert.Single(b.Passwords.getAll()).Password);
+        Assert.Equal("demo", Assert.Single(b.Cards.getAll()).BankName);
+        Assert.Equal("after", Assert.Single(b.Notes.getAll()).Content);
+        Assert.Empty(b.Pushes);
+        Assert.Equal(0, b.Reservations);
+    }
+
+    [Fact]
+    public async Task Sp572ProtectedWriterRecoversEncryptedBatchAndAckButRejectsSnapshot()
+    {
+        var path = Path.Combine(root.FullName, "protected.sqlite");
+        string? consent = null;
+        var activation = new SyncActivation(path, () => Task.FromResult(consent),
+            value => { consent = value; return Task.CompletedTask; });
+        Task<SyncJournal> Open(bool enable = false) => activation.OpenAsync(a.Scope, "synthetic", enable,
+            () => Task.FromResult("synthetic"), () => { }, default);
+
+        a.Journal = await Open(true);
+        File.Copy(path, path + ".empty");
+        a.Note("synthetic");
+        a.LosePush = true;
+        await Assert.ThrowsAsync<TimeoutException>(() => a.Sync());
+        var batch = Assert.Single(a.Pushes);
+        a.Restart();
+        a.Journal = await Open();
+        Assert.Equal(batch.Body, a.Journal.PreparePush()!.Body);
+        a.LoseAck = true;
+        await Assert.ThrowsAsync<TimeoutException>(() => a.Sync());
+        Assert.Equal(batch.BatchId, a.Pushes.Last().BatchId);
+        var ack = Assert.Single(a.Acks);
+        a.Restart();
+        a.Journal = await Open();
+        Assert.Equal(ack, a.Journal.ReadPendingAcknowledgement());
+        await a.Sync();
+        Assert.Equal(ack, a.Acks[1]);
+        Assert.Single(server);
+        Assert.Equal(1, a.Reservations);
+        File.Move(path, path + ".latest");
+        File.Copy(path + ".empty", path);
+        a.Note("do not send");
+        await Assert.ThrowsAsync<JournalRecoveryException>(() => a.Sync());
+        await Assert.ThrowsAsync<JournalRecoveryException>(() => Open());
+        Assert.Equal(1, a.Reservations);
+        Assert.Equal(2, a.Pushes.Count);
+        Assert.Equal(1, a.Vault.Dirty);
     }
 
     public void Dispose()

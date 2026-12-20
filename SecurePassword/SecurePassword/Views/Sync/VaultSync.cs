@@ -28,7 +28,7 @@ internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
     internal IEnumerable<IHasID> Entries() =>
         passwords.Tracked().Cast<IHasID>().Concat(cards.Tracked()).Concat(notes.Tracked());
 
-    internal int Dirty => Entries().Count(x => x.Sync!.Dirty);
+    internal int Dirty => passwords.DirtyCount() + cards.DirtyCount() + notes.DirtyCount();
 
     internal static string Category(IHasID row) => row switch
     {
@@ -55,7 +55,7 @@ internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
     };
 
     internal void Apply(List<(SyncRevision Revision, VaultEvent Data)> heads, Action guard, bool viewer,
-        IReadOnlyDictionary<Guid, Guid?> oversized)
+        IReadOnlyDictionary<Guid, Guid?> oversized, Func<Guid, (SyncRevision Revision, VaultEvent Data)> saved)
     {
         var existing = Entries().ToLookup(x => x.Sync!.Record);
         List<PasswordEntry> p = [];
@@ -69,7 +69,17 @@ internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
                 throw new InvalidDataException();
             // The journal is the durable conflict projection. Until explicit
             // review keep the displayed local version, never pick a winner.
-            if (group.Count() > 1) continue;
+            if (group.Count() > 1)
+            {
+                if (!viewer) continue;
+                // Rebuild only the previously displayed clean revision. It can
+                // be an ancestor of every head and may predate ReadOnly.
+                var displayed = existing[group.Key].SingleOrDefault(x => !x.Sync!.Dirty);
+                if (displayed is null) continue;
+                (revision, data) = saved(displayed.Sync!.Revision);
+                if (revision.RecordId != group.Key || data.Category != Category(displayed))
+                    throw new InvalidDataException();
+            }
             var value = data.Value;
             var stamp = new VaultRevision(group.Key, revision.RevisionId, null, value is null, false) { ReadOnly = viewer };
             switch (data.Category)
@@ -107,6 +117,9 @@ internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
     }
 }
 
+internal sealed class ResolutionSizeException()
+    : Exception("The selected resolution exceeds the allowed size with its required parents.");
+
 internal sealed record VaultSyncResult(int Confirmed, long Applied, int Pending, ReviewSnapshot? Review,
     bool Viewer = false, int Oversized = 0);
 
@@ -114,7 +127,6 @@ internal sealed record VaultSyncResult(int Confirmed, long Applied, int Pending,
 internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, VaultProjection vault,
     ActiveSyncEpoch epoch, Func<CancellationToken, Task<byte[]>>? reserve, Action requireCurrent)
 {
-    private readonly Dictionary<Guid, VaultEvent> page = [];
     private ReviewSnapshot? conflict;
     private void Guard(CancellationToken ct)
     {
@@ -167,6 +179,7 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
         try
         {
             if (bytes.Length > SyncEnvelope.MaxPlaintext) return null;
+            journal.RequireFresh();
             var nonce = await reserve(ct);
             Guard(ct);
             Sealed box = default;
@@ -206,19 +219,17 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
             throw new InvalidDataException();
     }
 
-    private void Authenticate(SyncRevision r)
+    private void Authenticate(SyncRevision r, Func<Guid, SyncRevision?> find)
     {
         var data = Open(r);
         bool hasLiveParent = false;
         foreach (var id in r.ParentRevisions)
         {
-            var parent = page.TryGetValue(id, out var known) ? known :
-                Open(journal.Find(id) ?? throw new InvalidDataException());
+            var parent = Open(find(id) ?? throw new InvalidDataException());
             if (parent.Category != data.Category) throw new InvalidDataException();
             hasLiveParent |= parent.Value is not null;
         }
         CheckParents(data.Value, r.ParentRevisions.Length, hasLiveParent);
-        page[r.RevisionId] = data;
     }
 
     private static bool Same(VaultValue? a, VaultValue? b) =>
@@ -289,9 +300,12 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
     private Task Project(CancellationToken ct)
     {
         Guard(ct);
-        page.Clear();
         var heads = journal.AllHeads().Select(x => (Revision: x, Data: Open(x))).ToList();
-        vault.Apply(heads, () => Guard(ct), reserve is null, oversized);
+        vault.Apply(heads, () => Guard(ct), reserve is null, oversized, id =>
+        {
+            var revision = journal.Find(id) ?? throw new InvalidDataException();
+            return (revision, Open(revision));
+        });
         var group = heads.GroupBy(x => x.Revision.RecordId).FirstOrDefault(x => x.Count() > 1);
         conflict = group is null ? null : Review(group.ToArray());
         Guard(ct);
@@ -301,9 +315,10 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
     internal async Task<VaultSyncResult> RunAsync(CancellationToken ct, ReviewPlan? plan = null)
     {
         Guard(ct);
-        var exchange = new SyncExchange(journal, channel, r => { Guard(ct); Authenticate(r); }, Project);
+        var exchange = new SyncExchange(journal, channel, (r, find) => { Guard(ct); Authenticate(r, find); }, Project);
         if (journal.AllHeads().Any(x => x.KeyEpoch != epoch.Epoch)) throw new EpochChangedException();
         if (reserve is null && plan is not null) throw new UnauthorizedAccessException();
+        journal.EnterRole(viewer: reserve is null);
         oversized.Clear();
         int confirmed = reserve is null ? 0 : await QueueAsync(exchange, ct);
         if (plan is not null) await Resolve(plan, ct);
@@ -375,16 +390,26 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
             throw new InvalidDataException();
         var live = heads.Where(x => x.Data.Value is not null).Select(x => x.Revision.RevisionId).ToHashSet();
         var remaining = sources.Concat(reviewed.ReviewedHeads.Except(sources)).ToArray();
+        int minimum = Math.Max(2, sources.Length);
+        int limit = 8;
         while (remaining.Length > 1)
         {
-            var parents = remaining.Take(8).ToArray();
-            CheckParents(selection, parents.Length, parents.Any(live.Contains));
-            var revision = await Seal(plan.Record, Guid.NewGuid(), heads[0].Data.Category, selection, parents, ct)
-                ?? throw new InvalidDataException("The selected resolution exceeds the envelope limit.");
+            // Seal checks the actual UTF-8 bytes before reserving a nonce.
+            // Only the first join needs all the selected sources directly.
+            SyncRevision? revision = null;
+            for (limit = Math.Min(limit, remaining.Length); limit >= minimum; limit--)
+            {
+                var parents = remaining[..limit];
+                CheckParents(selection, parents.Length, parents.Any(live.Contains));
+                revision = await Seal(plan.Record, Guid.NewGuid(), heads[0].Data.Category, selection, parents, ct);
+                if (revision is not null) break;
+            }
+            if (revision is null) throw new ResolutionSizeException();
+            minimum = 2;
             Guard(ct);
             journal.CommitLocal(revision, concurrentEdit: false, reviewedHeads: remaining);
             if (selection is not null) live.Add(revision.RevisionId);
-            remaining = [revision.RevisionId, .. remaining.Skip(parents.Length)];
+            remaining = [revision.RevisionId, .. remaining.Skip(limit)];
         }
     }
 }

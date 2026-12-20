@@ -115,7 +115,8 @@ internal sealed class VaultSyncRuntime : IDisposable
         Current();
         var binding = Binding(state);
         if (expectedBinding is not null && expectedBinding != binding) throw new EpochChangedException();
-        await activation.OpenAsync(new(new(p.Origin), p.Vault, state.Device), binding, true, CurrentBinding, Current, ct);
+        var journal = await activation.OpenAsync(new(new(p.Origin), p.Vault, state.Device), binding, true, CurrentBinding, Current, ct);
+        journal.RequireFresh();
         Current();
         await Scheduler.RetryAsync(ct);
     }
@@ -133,6 +134,7 @@ internal sealed class VaultSyncRuntime : IDisposable
         var journal = await activation.OpenAsync(new(new(p.Origin), p.Vault, state.Device),
             Binding(state), false, CurrentBinding, Current, ct);
         Current();
+        journal.RequireFresh();
         var http = DevicePairingPage.SharedHttp;
         var hpke = DevicePairingPage.SharedHpke ?? throw new InvalidOperationException();
         string client = typeof(DevicePairingClient).Assembly.GetName().Version!.ToString(3);

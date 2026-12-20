@@ -127,5 +127,135 @@ public sealed class SyncActivationTests : IDisposable
         Assert.Equal(1, network);
     }
 
+    [Theory]
+    [InlineData("prepare")]
+    [InlineData("receipt")]
+    [InlineData("pending")]
+    [InlineData("finish")]
+    public async Task Sp572SameInstanceRollbackStopsAdmission(string stage)
+    {
+        var journal = await Start(true);
+        var snapshot = PathName + ".old";
+        if (stage is "pending" or "finish")
+        {
+            if (stage == "pending") File.Copy(PathName, snapshot);
+            var ack = journal.CommitPull(new(1, [], "page", false), _ => { });
+            if (stage == "finish")
+            {
+                File.Copy(PathName, snapshot);
+                Assert.True(journal.FinishAcknowledgement(ack));
+            }
+        }
+        else
+        {
+            if (stage == "prepare") File.Copy(PathName, snapshot);
+            journal.CommitLocal(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), [], 1, "AQ"));
+            var batch = journal.PreparePush()!;
+            if (stage == "receipt")
+            {
+                File.Copy(PathName, snapshot);
+                Assert.True(journal.ConfirmPush(new(batch.BatchId, batch.Operations)));
+            }
+        }
+        var protectedState = consent;
+        File.Move(PathName, PathName + ".current");
+        File.Copy(snapshot, PathName);
+        await Assert.ThrowsAsync<JournalRecoveryException>(() => Start(false));
+        Assert.Equal(protectedState, consent);
+        Assert.Equal(1, network);
+        Assert.Equal(File.ReadAllBytes(snapshot), File.ReadAllBytes(PathName));
+    }
+
+    [Theory]
+    [InlineData("before-intent")]
+    [InlineData("after-intent")]
+    [InlineData("after-commit")]
+    [InlineData("after-active")]
+    public async Task Sp572CheckpointInterruption(string cut)
+    {
+        bool enabled = false;
+        var journal = await Start(true, write: next =>
+        {
+            bool intent = next.StartsWith("intent:", StringComparison.Ordinal);
+            if (enabled && cut == (intent ? "before-intent" : "after-commit")) throw new IOException();
+            consent = next;
+            if (enabled && cut == (intent ? "after-intent" : "after-active")) throw new IOException();
+            return Task.CompletedTask;
+        });
+        enabled = true;
+        Assert.Throws<IOException>(() => journal.CommitPull(new(1, [], "page", false), _ => { }));
+        if (cut == "after-intent")
+        {
+            var held = consent;
+            Assert.StartsWith("intent:", held);
+            await Assert.ThrowsAsync<JournalRecoveryException>(() => Start(true));
+            Assert.Equal(held, consent);
+            Assert.Null(journal.ReadPendingAcknowledgement());
+            return;
+        }
+        var pending = journal.ReadPendingAcknowledgement();
+        var reopened = await Start(false);
+        if (cut == "before-intent") Assert.Null(pending);
+        else Assert.Equal("page", pending!.Cursor);
+        Assert.Equal(pending, reopened.ReadPendingAcknowledgement());
+        reopened.RequireFresh();
+    }
+
+    [Fact]
+    public async Task Sp572UnprotectedOrLegacyStateCannotPublish()
+    {
+        var journal = await Start(true);
+        var ack = journal.CommitPull(new(1, [], "page", false), _ => { });
+        var saved = consent!;
+        consent = null;
+        Assert.Throws<JournalRecoveryException>(journal.RequireFresh);
+        await Assert.ThrowsAsync<JournalRecoveryException>(() => Start(true));
+        Assert.Null(consent);
+        consent = string.Join(':', saved.Split(':').Take(3));
+        var legacy = await Start(false);
+        Assert.Throws<JournalRecoveryException>(legacy.RequireFresh);
+        Assert.Throws<JournalRecoveryException>(() => legacy.FinishAcknowledgement(ack));
+        Assert.Equal(ack, legacy.ReadPendingAcknowledgement());
+        consent = saved;
+        var unavailable = new SyncActivation(PathName, () => throw new IOException(), _ => throw new Exception());
+        await Assert.ThrowsAsync<IOException>(() => unavailable.OpenAsync(scope, Binding, false,
+            () => Task.FromResult(Binding), () => { }, default));
+        Assert.Equal(ack, (await Start(false)).ReadPendingAcknowledgement());
+    }
+
+    [Fact]
+    public async Task Sp572LegacyBindingKeepsEvidenceButCannotAuthorizeWrites()
+    {
+        consent = Binding;
+        var old = new SyncJournal(PathName, scope.Origin, scope.Vault, scope.Device);
+        var ack = old.CommitPull(new(1, [], "page", false), _ => { });
+        var held = await Start(false);
+        Assert.EndsWith(":unverified", consent);
+        Assert.Equal(ack, held.ReadPendingAcknowledgement());
+        Assert.Throws<JournalRecoveryException>(held.RequireFresh);
+        Assert.Throws<JournalRecoveryException>(() => held.FinishAcknowledgement(ack));
+        Assert.Throws<InvalidDataException>(() => old.FinishAcknowledgement(ack));
+        Assert.Equal(ack, (await Start(true)).ReadPendingAcknowledgement());
+    }
+
+    [Fact]
+    public async Task Sp572DigestDetectsMissingPacketWithUnchangedGeneration()
+    {
+        var journal = await Start(true);
+        journal.CommitLocal(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), [], 1, "AQ"));
+        var batch = journal.PreparePush()!;
+        Assert.Equal(batch.Body, (await Start(false)).PreparePush()!.Body);
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={PathName};Pooling=False"))
+        {
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "DELETE FROM prepared_push";
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        Assert.Throws<JournalRecoveryException>(() => journal.PreparePush());
+        await Assert.ThrowsAsync<JournalRecoveryException>(() => Start(false));
+        Assert.Equal(1, journal.PendingCount);
+    }
+
     public void Dispose() => root.Delete(true);
 }

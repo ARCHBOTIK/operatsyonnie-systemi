@@ -110,6 +110,19 @@ internal class FileWorker
         }
     }
 
+    internal static void DeleteIfCurrent(string fileName, Action verify)
+    {
+        var path = ResolvePath(fileName);
+        var fileLock = GetFileLock(path);
+        fileLock.Wait();
+        try
+        {
+            verify();
+            File.Delete(path);
+        }
+        finally { fileLock.Release(); }
+    }
+
     private static void CommitFile(string tempPath, string targetPath)
     {
 #if ANDROID

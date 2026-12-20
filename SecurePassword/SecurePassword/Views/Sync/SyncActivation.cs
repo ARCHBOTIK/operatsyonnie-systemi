@@ -2,8 +2,6 @@ using SecurePassword.SyncStorage;
 
 namespace SecurePassword.Views.Sync;
 
-internal sealed class JournalRecoveryException : InvalidOperationException;
-
 // Only the protected preparing state permits creation. An upgrade from the
 // original consent format always requires an existing, correctly scoped journal.
 internal sealed class SyncActivation(string path, Func<Task<string?>> read, Func<string, Task> write)
@@ -36,8 +34,9 @@ internal sealed class SyncActivation(string path, Func<Task<string?>> read, Func
                 await write(raw);
                 await Verify(raw);
             }
-            var parts = raw.Split(':', 3);
-            if (parts.Length != 3 || parts[0] is not ("preparing" or "upgrading" or "active") ||
+            var parts = raw.Split(':');
+            if (parts.Length < 3 || parts[0] is not ("preparing" or "upgrading" or "active" or "intent") ||
+                parts[0] is "preparing" or "upgrading" && parts.Length != 3 ||
                 !Guid.TryParseExact(parts[1], "D", out var id) || id == Guid.Empty)
                 throw new JournalRecoveryException();
             if (parts[2] != binding) throw new EpochChangedException();
@@ -55,17 +54,35 @@ internal sealed class SyncActivation(string path, Func<Task<string?>> read, Func
             SyncJournal Open(bool upgrade) =>
                 new(path, scope.Origin, scope.Vault, scope.Device, id, upgrade: upgrade, guard: guard);
             var journal = Open(parts[0] == "upgrading");
-            if (parts[0] == "active") return journal;
+            var identity = $"{id:D}:{binding}";
+            // A legacy consent proves scope at most. Keep the journal readable
+            // for inspection, with no checkpoint attached and no dispatch.
+            if (parts[0] == "upgrading" || raw == $"active:{identity}")
+            {
+                await Verify(raw);
+                var held = $"active:{identity}:unverified";
+                await write(held);
+                await Verify(held);
+                return journal;
+            }
+            if (raw == $"active:{identity}:unverified") return journal;
+
+            var protection = new JournalCheckpoint(identity, read, write);
+            var point = journal.CurrentPoint();
+            var active = protection.Active(point);
+            if (parts[0] != "preparing" && raw != active && raw != protection.Intent(point))
+                throw new JournalRecoveryException();
             if (parts[0] == "preparing" && (journal.AllHeads().Count != 0 || journal.AppliedPages != 0 ||
                 journal.ReadPendingAcknowledgement() is not null || journal.PendingCount != 0))
                 throw new JournalRecoveryException();
             await Verify(raw);
-            var active = $"active:{id:D}:{binding}";
-            await write(active);
+            if (raw != active) await write(active);
             await Verify(active);
-            return Open(false);
+            journal.Attach(protection);
+            return journal;
         }
-        catch (InvalidDataException) { throw new JournalRecoveryException(); }
+        catch (Exception ex) when (ex is InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
+        { throw new JournalRecoveryException(); }
         finally { Gate.Release(); }
     }
 }
