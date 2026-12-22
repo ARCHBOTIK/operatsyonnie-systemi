@@ -54,10 +54,13 @@ internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
         _ => throw new InvalidDataException()
     };
 
-    internal void Apply(List<(SyncRevision Revision, VaultEvent Data)> heads, Action guard, bool viewer,
-        IReadOnlyDictionary<Guid, Guid?> oversized, Func<Guid, (SyncRevision Revision, VaultEvent Data)> saved)
+    internal sealed record Rows(List<PasswordEntry> Passwords, List<CardEntry> Cards, List<NoteEntry> Notes,
+        HashSet<Guid> Conflicts);
+
+    internal static Rows Prepare(List<(SyncRevision Revision, VaultEvent Data)> heads, bool viewer,
+        ILookup<Guid, IHasID> existing, Func<Guid, (SyncRevision Revision, VaultEvent Data)> saved)
     {
-        var existing = Entries().ToLookup(x => x.Sync!.Record);
+        HashSet<Guid> conflicts = [];
         List<PasswordEntry> p = [];
         List<CardEntry> c = [];
         List<NoteEntry> n = [];
@@ -72,16 +75,25 @@ internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
             if (group.Count() > 1)
             {
                 if (!viewer) continue;
-                // Rebuild only the previously displayed clean revision. It can
-                // be an ancestor of every head and may predate ReadOnly.
-                var displayed = existing[group.Key].SingleOrDefault(x => !x.Sync!.Dirty);
-                if (displayed is null) continue;
-                (revision, data) = saved(displayed.Sync!.Revision);
-                if (revision.RecordId != group.Key || data.Category != Category(displayed))
-                    throw new InvalidDataException();
+                conflicts.Add(group.Key);
+                // A displayed version can be a head or an older ancestor.
+                foreach (var displayed in existing[group.Key].Where(x => !x.Sync!.Dirty))
+                {
+                    var (prior, value) = saved(displayed.Sync!.Revision);
+                    if (prior.RecordId != group.Key || value.Category != Category(displayed))
+                        throw new InvalidDataException();
+                    Add(prior, value);
+                }
+                continue;
             }
+            Add(revision, data);
+        }
+        return new(p, c, n, conflicts);
+
+        void Add(SyncRevision revision, VaultEvent data)
+        {
             var value = data.Value;
-            var stamp = new VaultRevision(group.Key, revision.RevisionId, null, value is null, false) { ReadOnly = viewer };
+            var stamp = new VaultRevision(revision.RecordId, revision.RevisionId, null, value is null, false) { ReadOnly = viewer };
             switch (data.Category)
             {
                 case "password":
@@ -111,9 +123,38 @@ internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
                 default: throw new InvalidDataException();
             }
         }
-        if (!passwords.ApplyProjection(p, guard, viewer, oversized) || !cards.ApplyProjection(c, guard, viewer, oversized)
-            || !notes.ApplyProjection(n, guard, viewer, oversized))
-            throw new IOException("An edit arrived during projection.");
+    }
+
+    internal void Apply(Rows rows, Action guard, bool viewer, IReadOnlyDictionary<Guid, Guid?> oversized,
+        Action<Action> commit)
+    {
+        bool pChanged, cChanged, nChanged;
+        // Fixed lock order. Stage and check every changed file before replacing
+        // the first one. A crash during replacement leaves the ACK for replay.
+        lock (passwords.ProjectionGate)
+        lock (cards.ProjectionGate)
+        lock (notes.ProjectionGate)
+        {
+            guard();
+            using var p = passwords.PrepareProjection(rows.Passwords, viewer, oversized, rows.Conflicts);
+            using var c = cards.PrepareProjection(rows.Cards, viewer, oversized, rows.Conflicts);
+            using var n = notes.PrepareProjection(rows.Notes, viewer, oversized, rows.Conflicts);
+            if (p is null && c is null && n is null) return;
+            guard();
+            commit(() =>
+            {
+                if (p is not null) passwords.CheckReplacement();
+                if (c is not null) cards.CheckReplacement();
+                if (n is not null) notes.CheckReplacement();
+                p?.Commit();
+                c?.Commit();
+                n?.Commit();
+            });
+            (pChanged, cChanged, nChanged) = (p is not null, c is not null, n is not null);
+        }
+        if (pChanged) passwords.NotifyProjected();
+        if (cChanged) cards.NotifyProjected();
+        if (nChanged) notes.NotifyProjected();
     }
 }
 
@@ -254,24 +295,33 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
         {
             Guard(ct);
             var stamp = row.Sync!;
-            if (journal.Find(stamp.Revision) is { } saved)
+            Guid? basis = stamp.Parent;
+            bool sealedAlready = journal.ReadVersions(snapshot =>
             {
-                var data = Open(saved);
-                if (!journal.IsLocal(saved.RevisionId) || saved.RecordId != stamp.Record ||
-                    data.Category != VaultProjection.Category(row) || !Same(data.Value, VaultProjection.Value(row))) throw new InvalidDataException();
-                vault.MarkSealed(row, () => Guard(ct), () => Guard(ct));
+                if (snapshot.Find(stamp.Revision) is { } saved)
+                {
+                    var data = Open(saved);
+                    if (!snapshot.IsLocal(saved.RevisionId) || saved.RecordId != stamp.Record ||
+                        data.Category != VaultProjection.Category(row) || !Same(data.Value, VaultProjection.Value(row)))
+                        throw new InvalidDataException();
+                    return true;
+                }
+                foreach (var previous in stamp.Superseded ?? [])
+                {
+                    if (!snapshot.IsLocal(previous)) continue;
+                    basis = previous;
+                    break;
+                }
+                if (basis is Guid parent && (snapshot.Find(parent) is not { } prior ||
+                    prior.RecordId != stamp.Record || Open(prior).Value is null)) throw new InvalidDataException();
+                return false;
+            });
+            if (sealedAlready)
+            {
+                vault.MarkSealed(row, () => Guard(ct), () => { Guard(ct); journal.RequireFresh(); });
                 continue;
             }
-            Guid? basis = stamp.Parent;
-            foreach (var previous in stamp.Superseded ?? [])
-            {
-                if (!journal.IsLocal(previous)) continue;
-                basis = previous;
-                break;
-            }
             Guid[] parents = basis is Guid id ? [id] : [];
-            if (basis is Guid parent && (journal.Find(parent) is not { } prior ||
-                prior.RecordId != stamp.Record || Open(prior).Value is null)) throw new InvalidDataException();
             var revision = await Seal(stamp.Record, stamp.Revision, VaultProjection.Category(row),
                 VaultProjection.Value(row), parents, ct);
             if (revision is null)
@@ -283,7 +333,7 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
             {
                 Guard(ct);
                 journal.CommitLocal(revision, concurrentEdit: true);
-            }, () => Guard(ct)))
+            }, () => { Guard(ct); journal.RequireFresh(); }))
             {
                 bytes += revision.Envelope.Length + 1024;
                 if (++count == 100 || bytes >= 3 * 1024 * 1024)
@@ -297,17 +347,23 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
         return confirmed;
     }
 
-    private Task Project(CancellationToken ct)
+    private Task Project(string? point, CancellationToken ct)
     {
         Guard(ct);
-        var heads = journal.AllHeads().Select(x => (Revision: x, Data: Open(x))).ToList();
-        vault.Apply(heads, () => Guard(ct), reserve is null, oversized, id =>
+        var existing = vault.Entries().ToLookup(x => x.Sync!.Record);
+        var rows = journal.ReadVersions(snapshot =>
         {
-            var revision = journal.Find(id) ?? throw new InvalidDataException();
-            return (revision, Open(revision));
-        });
-        var group = heads.GroupBy(x => x.Revision.RecordId).FirstOrDefault(x => x.Count() > 1);
-        conflict = group is null ? null : Review(group.ToArray());
+            var heads = snapshot.AllHeads().Select(x => (Revision: x, Data: Open(x))).ToList();
+            var group = heads.GroupBy(x => x.Revision.RecordId).FirstOrDefault(x => x.Count() > 1);
+            conflict = group is null ? null : Review(group.ToArray(), snapshot);
+            return VaultProjection.Prepare(heads, reserve is null, existing, id =>
+            {
+                var revision = snapshot.Find(id) ?? throw new InvalidDataException();
+                return (revision, Open(revision));
+            });
+        }, point);
+        vault.Apply(rows, () => Guard(ct), reserve is null, oversized,
+            replace => journal.CommitProjection(point, replace));
         Guard(ct);
         return Task.CompletedTask;
     }
@@ -334,7 +390,7 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
         throw new IOException("Sync window limit reached.");
     }
 
-    private ReviewSnapshot Review((SyncRevision Revision, VaultEvent Data)[] heads)
+    private static ReviewSnapshot Review((SyncRevision Revision, VaultEvent Data)[] heads, SyncJournal.VersionSnapshot snapshot)
     {
         var kind = heads[0].Data.Category switch
         {
@@ -347,7 +403,7 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
             var fields = value is null ? [] : ConflictReview.Fields(kind);
             var diffs = fields.Where(f => Field(heads[0].Data.Value, f) != Field(value, f)).ToArray();
             return new RedactedVersion(x.Revision.RevisionId,
-                journal.IsLocal(x.Revision.RevisionId) ? VersionSource.ThisDevice : VersionSource.Other, value?.Updated,
+                snapshot.IsLocal(x.Revision.RevisionId) ? VersionSource.ThisDevice : VersionSource.Other, value?.Updated,
                 value is null, fields, diffs);
         }).ToArray();
         return new(heads[0].Revision.RecordId, kind, versions.Select(x => x.Revision).ToArray(), versions);
@@ -367,9 +423,14 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
 
     private async Task Resolve(ReviewPlan plan, CancellationToken ct)
     {
-        var heads = journal.ReadHeads(plan.Record).Select(x => (Revision: x, Data: Open(x))).ToArray();
-        if (heads.Length < 2 || !ConflictReview.StillCurrent(plan, Review(heads))) throw new InvalidDataException();
-        var reviewed = ConflictReview.Make(Review(heads), plan.Action, plan.Version, plan.FieldOrigins);
+        var (heads, review) = journal.ReadVersions(snapshot =>
+        {
+            var versions = snapshot.Heads(plan.Record).Select(x => (Revision: x, Data: Open(x))).ToArray();
+            if (versions.Length < 2) throw new InvalidDataException();
+            return (versions, Review(versions, snapshot));
+        });
+        if (!ConflictReview.StillCurrent(plan, review)) throw new InvalidDataException();
+        var reviewed = ConflictReview.Make(review, plan.Action, plan.Version, plan.FieldOrigins);
         VaultValue? selection;
         if (reviewed.Action == ReviewAction.MergeFields)
         {

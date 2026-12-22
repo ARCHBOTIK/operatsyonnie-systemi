@@ -15,7 +15,7 @@ namespace SecurePassword.Tests;
 
 // Synthetic fault injection at the authenticated channel boundary. InstalledChecks
 // additionally exercises the HTTP, enrollment and independent writer adapters.
-public sealed class VaultSyncTests : IDisposable
+public sealed partial class VaultSyncTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("sp057-");
     private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
@@ -43,7 +43,7 @@ public sealed class VaultSyncTests : IDisposable
         internal VaultProjection Vault = null!;
         internal SyncJournal Journal = null!;
         internal bool LosePush, LoseAck, Denied, Offline;
-        internal int Cursor, Reservations;
+        internal int Cursor, Reservations, Reads;
         internal List<PendingSyncBatch> Pushes = [];
         internal List<PendingSyncAcknowledgement> Acks = [];
         internal Func<SyncRevision, SyncRevision>? Mutate;
@@ -122,6 +122,7 @@ public sealed class VaultSyncTests : IDisposable
 
         public Task<SyncPullPage> ReadAsync(CancellationToken ct)
         {
+            Reads++;
             var rows = server.Skip(Cursor).Take(100).Select(x => Mutate?.Invoke(x) ?? x).ToArray();
             int end = Cursor + rows.Length;
             return Task.FromResult(new SyncPullPage(1, rows, $"page{end}", end < server.Count));

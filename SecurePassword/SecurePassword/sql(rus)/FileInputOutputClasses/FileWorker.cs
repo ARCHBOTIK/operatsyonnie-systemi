@@ -64,6 +64,31 @@ internal class FileWorker
 
     public static void WriteFileAtomically(byte[] bytes, string fileName, Action? beforeCommit = null)
     {
+        using var prepared = PrepareWrite(bytes, fileName);
+        beforeCommit?.Invoke();
+        prepared.Commit();
+    }
+
+    // Keep the per-file lock from staging through replacement. A projection
+    // can flush all three encrypted files before authorizing any replacement.
+    internal sealed class PreparedFile(string tempPath, string targetPath, SemaphoreSlim fileLock,
+        Action? committed) : IDisposable
+    {
+        internal void Commit()
+        {
+            CommitFile(tempPath, targetPath);
+            committed?.Invoke();
+        }
+
+        public void Dispose()
+        {
+            TryDeleteFile(tempPath);
+            fileLock.Release();
+        }
+    }
+
+    internal static PreparedFile PrepareWrite(byte[] bytes, string fileName, Action? committed = null)
+    {
         ArgumentNullException.ThrowIfNull(bytes);
         ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
 
@@ -96,17 +121,18 @@ internal class FileWorker
                 TestingFailPointHook?.Invoke(targetPath, AtomicWriteStage.AfterFlush);
                 TestingFailPointHook?.Invoke(targetPath, AtomicWriteStage.BeforeCommit);
 
-                beforeCommit?.Invoke();
-                CommitFile(tempPath, targetPath);
+                return new PreparedFile(tempPath, targetPath, fileLock, committed);
             }
-            finally
+            catch
             {
                 TryDeleteFile(tempPath);
+                throw;
             }
         }
-        finally
+        catch
         {
             fileLock.Release();
+            throw;
         }
     }
 

@@ -117,18 +117,31 @@ public class SecureRepository<T> where T : class, IHasID, new()
 
     private void Write(List<T> items, Action? guard = null)
     {
+        using var prepared = PrepareWrite(items);
+        guard?.Invoke();
+        CheckReplacement();
+        prepared.Commit();
+    }
+
+    internal void CheckReplacement()
+    {
+        CheckFile();
+        if (!_keyManager.IsDekLoaded() || _keyManager.KeyVersion != _loadedKeyVersion)
+            throw new InvalidOperationException("Vault session changed during commit.");
+    }
+
+    private FileWorker.PreparedFile PrepareWrite(List<T> items)
+    {
         byte[] plaintext = JsonSerializer.SerializeToUtf8Bytes(items);
         try
         {
             byte[] encryptedData = EncryptionFunctions.EncryptData(_keyManager.GetDEK(), plaintext);
-            FileWorker.WriteFileAtomically(encryptedData, _fileName, () =>
+            var hash = SHA256.HashData(encryptedData);
+            return FileWorker.PrepareWrite(encryptedData, _fileName, () =>
             {
-                guard?.Invoke();
-                CheckFile();
-                if (!_keyManager.IsDekLoaded() || _keyManager.KeyVersion != _loadedKeyVersion)
-                    throw new InvalidOperationException("Vault session changed during commit.");
+                loadedFileHash = hash;
+                _items = items;
             });
-            loadedFileHash = SHA256.HashData(encryptedData);
         }
         finally
         {
@@ -275,56 +288,64 @@ public class SecureRepository<T> where T : class, IHasID, new()
         }
     }
 
-    internal bool ApplyProjection(IReadOnlyList<T> rows, Action requireCurrent, bool viewer = false,
-        IReadOnlyDictionary<Guid, Guid?>? oversized = null)
+    internal object ProjectionGate => _gate;
+    internal void NotifyProjected() => Projected?.Invoke();
+
+    internal FileWorker.PreparedFile? PrepareProjection(IReadOnlyList<T> rows, bool viewer,
+        IReadOnlyDictionary<Guid, Guid?> oversized, IReadOnlySet<Guid> conflicts)
     {
-        lock (_gate)
+        if (!Monitor.IsEntered(_gate)) throw new InvalidOperationException();
+        EnsureUnlocked();
+        var staged = new List<T>(_items);
+        int next = staged.Select(x => x.Id).DefaultIfEmpty().Max();
+        var tracked = staged.Where(x => x.Sync is not null).ToLookup(x => x.Sync!.Record);
+        bool changed = false;
+        foreach (var row in rows)
         {
-            EnsureUnlocked();
-            var staged = new List<T>(_items);
-            int next = staged.Select(x => x.Id).DefaultIfEmpty().Max();
-            var tracked = staged.Where(x => x.Sync is not null).ToLookup(x => x.Sync!.Record);
-            bool changed = false;
-            foreach (var row in rows)
+            var stamp = row.Sync!;
+            var versions = tracked[stamp.Record];
+            T? old;
+            if (conflicts.Contains(stamp.Record))
             {
-                var stamp = row.Sync!;
-                var versions = tracked[stamp.Record];
-                var local = versions.SingleOrDefault(x => !x.Sync!.ReadOnly);
-                var copy = versions.SingleOrDefault(x => x.Sync!.ReadOnly);
-                var old = local ?? copy;
-                if (local?.Sync is { Dirty: true } edit)
+                // Restore each displayed clean version in its own slot.
+                // Dirty variants are not candidates for replacement.
+                old = versions.Single(x => !x.Sync!.Dirty && x.Sync.Revision == stamp.Revision);
+            }
+            else
+            {
+                // Only a single journal head supersedes the old clean display.
+                // Keep every dirty variant with its original parent and ID.
+                var clean = versions.Where(x => !x.Sync!.Dirty);
+                old = clean.FirstOrDefault(x => !x.Sync!.ReadOnly) ??
+                    clean.FirstOrDefault(x => x.Sync!.Revision == stamp.Revision) ?? clean.FirstOrDefault();
+                var dirty = versions.Where(x => x.Sync!.Dirty).ToArray();
+                if (dirty.Length != 0)
                 {
+                    bool competing = viewer || old is not null;
                     if (!viewer)
-                    {
-                        if (oversized is null || !oversized.TryGetValue(edit.Revision, out var basis)) return false;
-                        if (basis == stamp.Revision && copy is null) continue;
-                    }
-                    // Project a competing branch separately, before ACK. The
-                    // editable variant retains its original parent and local ID.
+                        foreach (var local in dirty)
+                        {
+                            if (!oversized.TryGetValue(local.Sync!.Revision, out var basis))
+                                throw new IOException("An edit arrived during projection.");
+                            competing |= basis != stamp.Revision;
+                        }
+                    if (!competing) continue;
                     row.Sync = stamp with { ReadOnly = true };
-                    old = copy;
                 }
-                else if (local is not null && copy is not null)
+                foreach (var other in clean.Where(x => x != old))
                 {
-                    // A single resolved head replaces both displayed versions.
-                    // All historical revisions remain in the journal.
-                    staged.Remove(copy);
+                    staged.Remove(other);
                     changed = true;
                 }
-                row.Id = old?.Id ?? checked(++next);
-                if (old?.Sync?.Revision == stamp.Revision && old.Sync.ReadOnly == row.Sync!.ReadOnly &&
-                    (!viewer || stamp.Deleted || SameValue(old, row))) continue;
-                if (old is not null) staged.Remove(old);
-                staged.Add(Copy(row));
-                changed = true;
             }
-            if (!changed) return true;
-            requireCurrent();
-            Write(staged, requireCurrent);
-            _items = staged;
+            row.Id = old?.Id ?? checked(++next);
+            if (old?.Sync?.Revision == stamp.Revision && old.Sync.ReadOnly == row.Sync!.ReadOnly &&
+                (!viewer || stamp.Deleted || SameValue(old, row))) continue;
+            if (old is not null) staged.Remove(old);
+            staged.Add(Copy(row));
+            changed = true;
         }
-        Projected?.Invoke();
-        return true;
+        return changed ? PrepareWrite(staged) : null;
     }
 
     private static bool SameValue(T first, T second)

@@ -46,7 +46,33 @@ public sealed partial class SyncJournal
 
     internal void RequireFresh()
     {
-        if (instance is not null) Read(tx => { VerifyCheckpoint(tx); return true; });
+        FreshPoint();
+    }
+
+    internal string? FreshPoint() => instance is null ? null : Read(VerifyCheckpoint);
+
+    private static void CheckExpected(string? current, string? expected)
+    {
+        if (expected is not null && current != expected) throw new JournalRecoveryException();
+    }
+
+    internal string? AcknowledgementPoint(PendingSyncAcknowledgement pending) => Read(tx =>
+    {
+        var point = VerifyCheckpoint(tx);
+        if (ReadAcknowledgement(tx) != pending) throw new JournalRecoveryException();
+        return point;
+    });
+
+    // Reopen the current path after staging. Exclude SQLite writers across
+    // the short replacement phase, without holding a transaction over I/O
+    // to the network or opening another journal connection in the callback.
+    internal void CommitProjection(string? expected, Action replace)
+    {
+        using var connection = Open();
+        using var tx = connection.BeginTransaction(deferred: false);
+        VerifyScope(tx);
+        if (VerifyCheckpoint(tx) != expected) throw new JournalRecoveryException();
+        replace();
     }
 
     internal void EnterRole(bool viewer)

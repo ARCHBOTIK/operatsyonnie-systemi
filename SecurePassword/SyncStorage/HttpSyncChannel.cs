@@ -74,11 +74,14 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
         return receipt;
     }
 
-    public async Task<SyncPullPage> ReadAsync(CancellationToken ct)
+    public Task<SyncPullPage> ReadAsync(CancellationToken ct) => ReadAsync(ct, null);
+
+    internal async Task<SyncPullPage> ReadAsync(CancellationToken ct, Action? beforeDispatch)
     {
         using var timeout = Deadline(ct);
         ct = timeout.Token;
         using var request = await RequestAsync(HttpMethod.Get, "changes?limit=100", ct);
+        beforeDispatch?.Invoke();
         using var response = await SendAsync(request, ct);
         await RequireSuccessAsync(response, ct);
         var page = await ReadAsync(response, MaxBodyBytes, SyncHttpJson.Default.SyncPullPage, ct);
@@ -89,7 +92,11 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
         return page;
     }
 
-    public async Task<AcknowledgementResult> AcknowledgeAsync(PendingSyncAcknowledgement pending, CancellationToken ct)
+    public Task<AcknowledgementResult> AcknowledgeAsync(PendingSyncAcknowledgement pending, CancellationToken ct) =>
+        AcknowledgeAsync(pending, ct, null);
+
+    internal async Task<AcknowledgementResult> AcknowledgeAsync(PendingSyncAcknowledgement pending,
+        CancellationToken ct, Action? beforeDispatch)
     {
         using var timeout = Deadline(ct);
         ct = timeout.Token;
@@ -100,6 +107,7 @@ public sealed class HttpSyncChannel : ISyncChannel, IDisposable
         request.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(
             new SyncAcknowledgementBody(pending.Cursor), SyncHttpJson.Default.SyncAcknowledgementBody));
         request.Content.Headers.ContentType = new("application/json");
+        beforeDispatch?.Invoke();
         using var response = await SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.NoContent) return AcknowledgementResult.Committed;
         if ((int)response.StatusCode >= 400)

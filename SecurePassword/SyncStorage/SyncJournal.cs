@@ -104,7 +104,7 @@ public sealed partial class SyncJournal
         return Convert.ToInt32(command.ExecuteScalar());
     });
 
-    public IReadOnlyList<SyncRevision> ReadHeads(Guid record) => Read(transaction => ReadHeads(transaction, record));
+    public IReadOnlyList<SyncRevision> ReadHeads(Guid record) => ReadVersions(snapshot => snapshot.Heads(record));
 
     /// <summary>Commits a locally sealed revision and its outbox entry together.</summary>
     public void CommitLocal(SyncRevision revision) => CommitLocal(revision, false);
@@ -200,7 +200,7 @@ public sealed partial class SyncJournal
     }
 
     internal PendingSyncAcknowledgement CommitPull(SyncPullPage page,
-        Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate) => Write(transaction =>
+        Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate, string? requestedAt = null) => Write(transaction =>
     {
         ArgumentNullException.ThrowIfNull(authenticate);
         if (page.SchemaVersion != 1 || page.Changes is null || page.Changes.Length > MaxBatchItems ||
@@ -209,13 +209,16 @@ public sealed partial class SyncJournal
         if (ReadAcknowledgement(transaction) is not null)
             throw new InvalidOperationException("Finish or recover the earlier acknowledgement before pulling again.");
 
-        int size = page.Cursor.Length + 64;
+        // Count the real UTF-8 frame (including cursor and boolean) and reuse
+        // each canonical revision body. Only adjacent elements need a comma.
+        int size = JsonSerializer.SerializeToUtf8Bytes(page with { Changes = [] },
+            SyncHttpJson.Default.SyncPullPage).Length + Math.Max(0, page.Changes.Length - 1);
         foreach (var revision in page.Changes)
         {
             Validate(revision);
             var snapshot = revision with { ParentRevisions = revision.ParentRevisions.ToArray() };
             var body = JsonSerializer.SerializeToUtf8Bytes(snapshot, SyncStorageJson.Default.SyncRevision);
-            size += body.Length + 1;
+            size += body.Length;
             if (size > MaxBodyBytes)
                 throw new InvalidDataException("The sync page exceeds the wire limit.");
             authenticate(snapshot with { ParentRevisions = snapshot.ParentRevisions.ToArray() }, id => Find(transaction, id));
@@ -226,7 +229,7 @@ public sealed partial class SyncJournal
         Execute(transaction, "INSERT INTO pending_ack VALUES (1,$cursor,$key)",
             ("$cursor", pending.Cursor), ("$key", Id(pending.IdempotencyKey)));
         return pending;
-    });
+    }, requestedAt);
 
     public PendingSyncAcknowledgement? ReadPendingAcknowledgement() => Read(ReadAcknowledgement);
 
@@ -234,7 +237,8 @@ public sealed partial class SyncJournal
     public bool FinishAcknowledgement(PendingSyncAcknowledgement pending) =>
         FinishAcknowledgement(pending, AcknowledgementResult.Committed);
 
-    internal bool FinishAcknowledgement(PendingSyncAcknowledgement pending, AcknowledgementResult result) => Write(transaction =>
+    internal bool FinishAcknowledgement(PendingSyncAcknowledgement pending, AcknowledgementResult result,
+        string? expected = null) => Write(transaction =>
     {
         if (result is not (AcknowledgementResult.Committed or AcknowledgementResult.CursorExpired)) return false;
         if (Execute(transaction, "DELETE FROM pending_ack WHERE cursor=$cursor AND id=$id",
@@ -243,7 +247,7 @@ public sealed partial class SyncJournal
         if (result == AcknowledgementResult.Committed)
             Execute(transaction, "UPDATE applied_pages SET number=number+1");
         return true;
-    });
+    }, expected);
 
     internal long AppliedPages => Read(tx =>
     {
@@ -251,7 +255,7 @@ public sealed partial class SyncJournal
         return (long)cmd.ExecuteScalar()!;
     });
 
-    internal SyncRevision? Find(Guid revision) => Read(tx => Find(tx, revision));
+    internal SyncRevision? Find(Guid revision) => ReadVersions(snapshot => snapshot.Find(revision));
 
     private static SyncRevision? Find(SqliteTransaction tx, Guid revision)
     {
@@ -272,13 +276,32 @@ public sealed partial class SyncJournal
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
-    internal bool IsLocal(Guid revision) => Read(tx =>
+    private static bool IsLocal(SqliteTransaction tx, Guid revision)
     {
         using var cmd = Command(tx, "SELECT 1 FROM outbox WHERE revision=$id", ("$id", Id(revision)));
         return cmd.ExecuteScalar() is not null;
+    }
+
+    // The lookup functions are valid only inside the read transaction. Legacy
+    // journals without an attached checkpoint remain readable for inspection.
+    internal sealed class VersionSnapshot(SqliteTransaction tx)
+    {
+        internal List<SyncRevision> AllHeads() => SyncJournal.AllHeads(tx);
+        internal IReadOnlyList<SyncRevision> Heads(Guid record) => ReadHeads(tx, record);
+        internal SyncRevision? Find(Guid revision) => SyncJournal.Find(tx, revision);
+        internal bool IsLocal(Guid revision) => SyncJournal.IsLocal(tx, revision);
+    }
+
+    internal T ReadVersions<T>(Func<VersionSnapshot, T> read, string? expected = null) => Read(tx =>
+    {
+        if (checkpoint is not null || expected is not null)
+            CheckExpected(VerifyCheckpoint(tx), expected);
+        return read(new VersionSnapshot(tx));
     });
 
-    internal List<SyncRevision> AllHeads() => Read(tx =>
+    internal List<SyncRevision> AllHeads() => ReadVersions(snapshot => snapshot.AllHeads());
+
+    private static List<SyncRevision> AllHeads(SqliteTransaction tx)
     {
         using var cmd = Command(tx, """
             SELECT body FROM revisions r WHERE NOT EXISTS (SELECT 1 FROM parents p WHERE p.parent=r.id)
@@ -288,7 +311,7 @@ public sealed partial class SyncJournal
         var result = new List<SyncRevision>();
         while (rows.Read()) result.Add(ParseRevision(rows.GetFieldValue<byte[]>(0)));
         return result;
-    });
+    }
 
     private SqliteConnection Open()
     {
@@ -308,12 +331,13 @@ public sealed partial class SyncJournal
         }
     }
 
-    private T Write<T>(Func<SqliteTransaction, T> action)
+    private T Write<T>(Func<SqliteTransaction, T> action, string? expected = null)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         VerifyScope(transaction);
         var current = VerifyCheckpoint(transaction);
+        CheckExpected(current, expected);
         T value = action(transaction);
         BeforeCommit?.Invoke();
         var intent = PrepareCheckpoint(transaction, current);

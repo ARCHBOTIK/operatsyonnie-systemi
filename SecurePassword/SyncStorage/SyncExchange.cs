@@ -18,18 +18,19 @@ public sealed class SyncExchange
     private readonly SyncJournal journal;
     private readonly ISyncChannel channel;
     private readonly Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate;
-    private readonly Func<CancellationToken, Task>? project;
+    private readonly Func<string?, CancellationToken, Task>? project;
     private readonly SemaphoreSlim gate = new(1, 1);
 
     public SyncExchange(SyncJournal journal, ISyncChannel channel, Action<SyncRevision> authenticate,
         Func<CancellationToken, Task>? project = null)
-        : this(journal, channel, (revision, _) => authenticate(revision), project)
+        : this(journal, channel, (revision, _) => authenticate(revision),
+            project is null ? null : (_, ct) => project(ct))
     {
         ArgumentNullException.ThrowIfNull(authenticate);
     }
 
     internal SyncExchange(SyncJournal journal, ISyncChannel channel,
-        Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate, Func<CancellationToken, Task>? project)
+        Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate, Func<string?, CancellationToken, Task>? project)
     {
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(channel);
@@ -53,11 +54,17 @@ public sealed class SyncExchange
 
             int sent = canWrite ? await SendBatchAsync(ct) : 0;
 
-            var page = await channel.ReadAsync(ct);
+            // A new pull needs its own admission, even after replaying an ACK.
+            // A response already in flight is checked inside CommitPull.
+            ct.ThrowIfCancellationRequested();
+            var point = journal.FreshPoint();
+            var page = channel is HttpSyncChannel http
+                ? await http.ReadAsync(ct, () => RequireSamePoint(point))
+                : await channel.ReadAsync(ct);
             if (page.HasMore && page.Changes is { Length: 0 })
                 throw new InvalidDataException("The server returned a page without progress.");
             ct.ThrowIfCancellationRequested();
-            var pending = journal.CommitPull(page, authenticate);
+            var pending = journal.CommitPull(page, authenticate, point);
             var outcome = await CompleteAcknowledgementAsync(pending, ct);
             return new(sent, page.Changes.Length,
                 page.HasMore || canWrite && journal.PendingCount > 0 || outcome == AcknowledgementResult.CursorExpired);
@@ -94,16 +101,23 @@ public sealed class SyncExchange
     {
         // A crash between journal commit and vault replacement leaves this same
         // pending ACK. Always redo idempotent projection before sending it.
-        journal.RequireFresh();
-        if (project is not null) await project(ct);
+        var point = journal.AcknowledgementPoint(pending);
+        if (project is not null) await project(point, ct);
         ct.ThrowIfCancellationRequested();
-        journal.RequireFresh();
-        var outcome = await channel.AcknowledgeAsync(pending, ct);
+        RequireSamePoint(point);
+        var outcome = channel is HttpSyncChannel http
+            ? await http.AcknowledgeAsync(pending, ct, () => RequireSamePoint(point))
+            : await channel.AcknowledgeAsync(pending, ct);
         ct.ThrowIfCancellationRequested();
         if (outcome is not (AcknowledgementResult.Committed or AcknowledgementResult.CursorExpired) ||
-            !journal.FinishAcknowledgement(pending, outcome))
+            !journal.FinishAcknowledgement(pending, outcome, point))
             throw new InvalidDataException("The acknowledgement does not match the journal.");
         return outcome;
+    }
+
+    private void RequireSamePoint(string? expected)
+    {
+        if (journal.FreshPoint() != expected) throw new JournalRecoveryException();
     }
 
     private void RequireMatchingScope()
