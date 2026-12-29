@@ -22,7 +22,7 @@ internal sealed record VaultEvent(string Category, string Kind, Guid[] Parents, 
 [JsonSerializable(typeof(VaultEvent))]
 internal sealed partial class VaultEventJson : JsonSerializerContext { }
 
-internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
+internal sealed partial class VaultProjection(SecureRepository<PasswordEntry> passwords,
     SecureRepository<CardEntry> cards, SecureRepository<NoteEntry> notes)
 {
     internal IEnumerable<IHasID> Entries() =>
@@ -128,33 +128,40 @@ internal sealed class VaultProjection(SecureRepository<PasswordEntry> passwords,
     internal void Apply(Rows rows, Action guard, bool viewer, IReadOnlyDictionary<Guid, Guid?> oversized,
         Action<Action> commit)
     {
-        bool pChanged, cChanged, nChanged;
-        // Fixed lock order. Stage and check every changed file before replacing
-        // the first one. A crash during replacement leaves the ACK for replay.
-        lock (passwords.ProjectionGate)
-        lock (cards.ProjectionGate)
-        lock (notes.ProjectionGate)
+        bool pChanged = false, cChanged = false, nChanged = false;
+        try
         {
-            guard();
-            using var p = passwords.PrepareProjection(rows.Passwords, viewer, oversized, rows.Conflicts);
-            using var c = cards.PrepareProjection(rows.Cards, viewer, oversized, rows.Conflicts);
-            using var n = notes.PrepareProjection(rows.Notes, viewer, oversized, rows.Conflicts);
-            if (p is null && c is null && n is null) return;
-            guard();
-            commit(() =>
+            // Fixed lock order. Stage and check every changed file before replacing
+            // the first one. A crash during replacement leaves the ACK for replay.
+            lock (passwords.ProjectionGate)
+            lock (cards.ProjectionGate)
+            lock (notes.ProjectionGate)
             {
-                if (p is not null) passwords.CheckReplacement();
-                if (c is not null) cards.CheckReplacement();
-                if (n is not null) notes.CheckReplacement();
-                p?.Commit();
-                c?.Commit();
-                n?.Commit();
-            });
-            (pChanged, cChanged, nChanged) = (p is not null, c is not null, n is not null);
+                guard();
+                using var p = passwords.PrepareProjection(rows.Passwords, viewer, oversized, rows.Conflicts);
+                using var c = cards.PrepareProjection(rows.Cards, viewer, oversized, rows.Conflicts);
+                using var n = notes.PrepareProjection(rows.Notes, viewer, oversized, rows.Conflicts);
+                if (p is null && c is null && n is null) return;
+                guard();
+                commit(() =>
+                {
+                    if (p is not null) passwords.CheckReplacement();
+                    if (c is not null) cards.CheckReplacement();
+                    if (n is not null) notes.CheckReplacement();
+                    if (p is not null) { p.Commit(); pChanged = true; }
+                    if (c is not null) { c.Commit(); cChanged = true; }
+                    if (n is not null) { n.Commit(); nChanged = true; }
+                });
+            }
         }
-        if (pChanged) passwords.NotifyProjected();
-        if (cChanged) cards.NotifyProjected();
-        if (nChanged) notes.NotifyProjected();
+        finally
+        {
+            // Invalidate every committed category outside all locks. Observers
+            // cannot mask the original I/O error or suppress another category.
+            if (pChanged) passwords.NotifyProjected();
+            if (cChanged) cards.NotifyProjected();
+            if (nChanged) notes.NotifyProjected();
+        }
     }
 }
 
@@ -347,32 +354,64 @@ internal sealed class VaultSync(SyncJournal journal, ISyncChannel channel, Vault
         return confirmed;
     }
 
-    private Task Project(string? point, CancellationToken ct)
+    private string? Project(PendingSyncAcknowledgement pending, CancellationToken ct)
     {
         Guard(ct);
         var existing = vault.Entries().ToLookup(x => x.Sync!.Record);
-        var rows = journal.ReadVersions(snapshot =>
+        VaultProjection.Rows? rows = null;
+        var point = journal.AcknowledgementPoint(pending, snapshot =>
         {
             var heads = snapshot.AllHeads().Select(x => (Revision: x, Data: Open(x))).ToList();
             var group = heads.GroupBy(x => x.Revision.RecordId).FirstOrDefault(x => x.Count() > 1);
             conflict = group is null ? null : Review(group.ToArray(), snapshot);
-            return VaultProjection.Prepare(heads, reserve is null, existing, id =>
+            rows = VaultProjection.Prepare(heads, reserve is null, existing, id =>
             {
                 var revision = snapshot.Find(id) ?? throw new InvalidDataException();
                 return (revision, Open(revision));
             });
-        }, point);
-        vault.Apply(rows, () => Guard(ct), reserve is null, oversized,
+        });
+        vault.Apply(rows!, () => Guard(ct), reserve is null, oversized,
             replace => journal.CommitProjection(point, replace));
         Guard(ct);
-        return Task.CompletedTask;
+        return point;
     }
 
     internal async Task<VaultSyncResult> RunAsync(CancellationToken ct, ReviewPlan? plan = null)
     {
         Guard(ct);
-        var exchange = new SyncExchange(journal, channel, (r, find) => { Guard(ct); Authenticate(r, find); }, Project);
-        if (journal.AllHeads().Any(x => x.KeyEpoch != epoch.Epoch)) throw new EpochChangedException();
+        var exchange = new SyncExchange(journal, channel, (r, find) => { Guard(ct); Authenticate(r, find); }, null)
+        {
+            ProjectSnapshot = Project
+        };
+        var local = vault.Exclusive(vault.Inventory);
+        journal.ReadVersions(snapshot =>
+        {
+            if (snapshot.AllHeads().Any(x => x.KeyEpoch != epoch.Epoch)) throw new EpochChangedException();
+            // A restored clean row is never evidence for a new journal. A
+            // pending projection may legitimately be behind the current head.
+            foreach (var row in local)
+            {
+                ct.ThrowIfCancellationRequested();
+                var stamp = row.Sync ?? throw new JournalRecoveryException();
+                var id = stamp.Dirty ? stamp.Parent : stamp.Revision;
+                if (stamp.Dirty && snapshot.Find(stamp.Revision) is { } sealedRow)
+                {
+                    if (!snapshot.IsLocal(stamp.Revision) || sealedRow.RecordId != stamp.Record ||
+                        sealedRow.KeyEpoch != epoch.Epoch) throw new JournalRecoveryException();
+                    var sealedData = Open(sealedRow);
+                    if (sealedData.Category != VaultProjection.Category(row) ||
+                        !Same(sealedData.Value, VaultProjection.Value(row))) throw new JournalRecoveryException();
+                }
+                if (id is null) continue;
+                var saved = snapshot.Find(id.Value) ?? throw new JournalRecoveryException();
+                if (saved.RecordId != stamp.Record || saved.KeyEpoch != epoch.Epoch)
+                    throw new JournalRecoveryException();
+                var data = Open(saved);
+                if (data.Category != VaultProjection.Category(row) || stamp.Dirty && data.Value is null)
+                    throw new JournalRecoveryException();
+            }
+            return true;
+        });
         if (reserve is null && plan is not null) throw new UnauthorizedAccessException();
         journal.EnterRole(viewer: reserve is null);
         oversized.Clear();

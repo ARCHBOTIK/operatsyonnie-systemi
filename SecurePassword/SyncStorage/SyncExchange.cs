@@ -19,6 +19,7 @@ public sealed class SyncExchange
     private readonly ISyncChannel channel;
     private readonly Action<SyncRevision, Func<Guid, SyncRevision?>> authenticate;
     private readonly Func<string?, CancellationToken, Task>? project;
+    internal Func<PendingSyncAcknowledgement, CancellationToken, string?>? ProjectSnapshot { get; init; }
     private readonly SemaphoreSlim gate = new(1, 1);
 
     public SyncExchange(SyncJournal journal, ISyncChannel channel, Action<SyncRevision> authenticate,
@@ -101,7 +102,7 @@ public sealed class SyncExchange
     {
         // A crash between journal commit and vault replacement leaves this same
         // pending ACK. Always redo idempotent projection before sending it.
-        var point = journal.AcknowledgementPoint(pending);
+        var point = ProjectSnapshot is null ? journal.AcknowledgementPoint(pending) : ProjectSnapshot(pending, ct);
         if (project is not null) await project(point, ct);
         ct.ThrowIfCancellationRequested();
         RequireSamePoint(point);

@@ -284,6 +284,24 @@ public sealed partial class SyncJournal
 
     // The lookup functions are valid only inside the read transaction. Legacy
     // journals without an attached checkpoint remain readable for inspection.
+    internal (long Waiting, long Accepted, bool Prepared, bool Pending, long Conflicts) Inventory() => Read(tx =>
+    {
+        VerifyCheckpoint(tx);
+        using var command = Command(tx, """
+            SELECT (SELECT COUNT(*) FROM outbox WHERE accepted=0),
+                   (SELECT COUNT(*) FROM outbox WHERE accepted=1),
+                   (SELECT COUNT(*) FROM (
+                       SELECT record FROM revisions r
+                       WHERE NOT EXISTS (SELECT 1 FROM parents p WHERE p.parent=r.id)
+                       GROUP BY record HAVING COUNT(*) > 1))
+            """);
+        var prepared = ReadBatch(tx) is not null;
+        var pending = ReadAcknowledgement(tx) is not null;
+        using var row = command.ExecuteReader();
+        if (!row.Read()) throw new JournalRecoveryException();
+        return (row.GetInt64(0), row.GetInt64(1), prepared, pending, row.GetInt64(2));
+    });
+
     internal sealed class VersionSnapshot(SqliteTransaction tx)
     {
         internal List<SyncRevision> AllHeads() => SyncJournal.AllHeads(tx);

@@ -474,20 +474,41 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 
     // ─── Actions & Commands ────────────────────────────────────────────────────
 
+    // The dispatcher may still be waiting behind a long UI callback. Never
+    // use a previously displayed secret when its durable revision has changed.
+    private bool CanUseValue()
+    {
+        if (!_vaultSession.IsAuthenticated || _disposed) return false;
+        if (_displayedRevision is not Guid expected) return true;
+        var current = ItemType switch
+        {
+            VaultItemType.Password => _passwordRepo.GetItemById(ItemId)?.Sync,
+            VaultItemType.Card => _cardRepo.GetItemById(ItemId)?.Sync,
+            VaultItemType.Note => _noteRepo.GetItemById(ItemId)?.Sync,
+            _ => null
+        };
+        if (current?.Revision == expected) return true;
+        ClearSensitiveData();
+        return false;
+    }
+
     private void TogglePasswordVisibility()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         ShowPassword = !ShowPassword;
     }
 
     private void ToggleCardNumberVisibility()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         ShowCardNumber = !ShowCardNumber;
     }
 
     private void ToggleCvvVisibility()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         ShowCvv = !ShowCvv;
     }
@@ -495,6 +516,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 
     private async Task CopyLoginAsync()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         if (!string.IsNullOrEmpty(Login))
             await _secureClipboard.CopyToClipboardAsync(Login, isSensitive: false);
@@ -502,6 +524,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 
     private async Task CopyPasswordAsync()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         if (!string.IsNullOrEmpty(Password))
             await _secureClipboard.CopyToClipboardAsync(Password, isSensitive: true);
@@ -509,6 +532,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 
     private async Task CopyCardNumberAsync()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         if (!string.IsNullOrEmpty(CardNumber))
             await _secureClipboard.CopyToClipboardAsync(CardNumber, isSensitive: true);
@@ -516,6 +540,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 
     private async Task CopyCardHolderAsync()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         if (!string.IsNullOrEmpty(CardHolder))
             await _secureClipboard.CopyToClipboardAsync(CardHolder, isSensitive: false);
@@ -523,6 +548,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 
     private async Task CopyCvvAsync()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         if (!string.IsNullOrEmpty(Cvv))
             await _secureClipboard.CopyToClipboardAsync(Cvv, isSensitive: true);
@@ -530,6 +556,7 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
 
     private async Task CopyNoteContentAsync()
     {
+        if (!CanUseValue()) return;
         _vaultSession.RecordActivity();
         if (!string.IsNullOrEmpty(NoteContent))
             await _secureClipboard.CopyToClipboardAsync(NoteContent, isSensitive: true);
@@ -672,7 +699,9 @@ public sealed class ItemDetailViewModel : BaseViewModel, ISensitiveViewModel
         NoteContent = string.Empty;
     }
 
-    private void OnProjected() => MainThread.BeginInvokeOnMainThread(() =>
+    internal Action<Action> DispatchProjection { get; init; } = MainThread.BeginInvokeOnMainThread;
+
+    private void OnProjected() => DispatchProjection(() =>
     {
         if (_disposed || !_vaultSession.IsAuthenticated || ItemId <= 0) return;
         ClearSensitiveData();

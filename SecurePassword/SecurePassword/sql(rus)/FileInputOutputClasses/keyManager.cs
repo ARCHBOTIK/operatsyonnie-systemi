@@ -10,6 +10,7 @@ public class keyManager
         EncryptionFunctions.GetArgonParameters(OSType.Android);
 
     private readonly string _keyFilePath;
+    internal string WrapperPath => FileWorker.ResolvePath(_keyFilePath);
     private byte[]? _salt;
     private byte[]? _encryptedDek;
     private byte[]? _dek;
@@ -69,6 +70,14 @@ public class keyManager
         UpgradeKdfIfNeeded(loadedParameters, password);
 
         KeyVersion++;
+    }
+
+    internal void VerifyLoadedWrapper(byte[] packed)
+    {
+        ReadKeyFile(packed, out var salt, out var wrapped, out _);
+        if (!IsDekLoaded() || !salt.AsSpan().SequenceEqual(_salt) ||
+            !wrapped.AsSpan().SequenceEqual(_encryptedDek))
+            throw new InvalidDataException("Reopen the original vault before migration.");
     }
 
     public bool IsDekLoaded()

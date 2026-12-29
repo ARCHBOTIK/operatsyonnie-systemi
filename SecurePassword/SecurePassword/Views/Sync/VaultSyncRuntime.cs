@@ -7,7 +7,7 @@ namespace SecurePassword.Views.Sync;
 
 // Composition root for the isolated acceptance application. The presence of
 // pairing credentials alone never opts a vault into recurring data transfer.
-internal sealed class VaultSyncRuntime : IDisposable
+internal sealed partial class VaultSyncRuntime : IDisposable
 {
     private const string Consent = "securepassword.sync-consent.v1";
     private readonly string journalPath = FileWorker.ResolvePath("sync-events.sqlite");
@@ -87,39 +87,6 @@ internal sealed class VaultSyncRuntime : IDisposable
     }
 
     private async Task<string> CurrentBinding() => Binding((await Protected()).State);
-
-    internal async Task<(string Binding, string Prompt)> ActivationPromptAsync()
-    {
-        var (p, state) = await Protected();
-        var saved = await SecureStorage.Default.GetAsync(Consent);
-        if (!Configured && saved is not null && !saved.StartsWith("preparing:", StringComparison.Ordinal))
-            throw new JournalRecoveryException();
-        var prefix = saved is null ? "Только для синтетических данных." : "Продолжить прерванное подключение?";
-        var prompt = p.Role == "viewer"
-            ? $"Изменений на устройстве — {vault.Dirty}. Сохранить их отдельно и получать записи только для чтения?"
-            : "Передавать изменения этого хранилища в подтверждённый профиль?";
-        return (Binding(state), $"{prefix} {prompt}");
-    }
-
-    internal async Task EnableAsync(long generation, CancellationToken ct, string? expectedBinding = null)
-    {
-        var version = keys.KeyVersion;
-        void Current()
-        {
-            ct.ThrowIfCancellationRequested();
-            if (!session.IsAuthenticated || session.Generation != generation || !keys.IsDekLoaded() ||
-                keys.KeyVersion != version || Volatile.Read(ref management) != 0) throw new OperationCanceledException();
-        }
-        Current();
-        var (p, state) = await Protected();
-        Current();
-        var binding = Binding(state);
-        if (expectedBinding is not null && expectedBinding != binding) throw new EpochChangedException();
-        var journal = await activation.OpenAsync(new(new(p.Origin), p.Vault, state.Device), binding, true, CurrentBinding, Current, ct);
-        journal.RequireFresh();
-        Current();
-        await Scheduler.RetryAsync(ct);
-    }
 
     private async Task<VaultSyncResult> Run(Action guard, Action connected, ReviewPlan? review, CancellationToken ct)
     {

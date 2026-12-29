@@ -56,10 +56,12 @@ public sealed partial class SyncJournal
         if (expected is not null && current != expected) throw new JournalRecoveryException();
     }
 
-    internal string? AcknowledgementPoint(PendingSyncAcknowledgement pending) => Read(tx =>
+    internal string? AcknowledgementPoint(PendingSyncAcknowledgement pending,
+        Action<VersionSnapshot>? inspect = null) => Read(tx =>
     {
         var point = VerifyCheckpoint(tx);
         if (ReadAcknowledgement(tx) != pending) throw new JournalRecoveryException();
+        inspect?.Invoke(new VersionSnapshot(tx));
         return point;
     });
 
@@ -123,7 +125,21 @@ public sealed partial class SyncJournal
         if (generation.ExecuteScalar() is not long number || number < 0) throw new JournalRecoveryException();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData("SP057.2/journal/v1"u8);
-        Span<byte> size = stackalloc byte[8];
+        var buffer = new byte[32768];
+        int used = 0;
+        void Flush()
+        {
+            hash.AppendData(buffer.AsSpan(0, used));
+            used = 0;
+        }
+
+        void Field(byte tag, long length)
+        {
+            if (buffer.Length - used < 9) Flush();
+            buffer[used++] = tag;
+            BinaryPrimitives.WriteInt64BigEndian(buffer.AsSpan(used), length);
+            used += 8;
+        }
         foreach (var sql in new[]
         {
             "SELECT singleton,origin,vault,device FROM scope ORDER BY singleton",
@@ -137,35 +153,49 @@ public sealed partial class SyncJournal
             "SELECT singleton,number FROM applied_pages ORDER BY singleton"
         })
         {
-            hash.AppendData([0]);
+            if (used == buffer.Length) Flush();
+            buffer[used++] = 0;
             using var command = Command(tx, sql);
             using var rows = command.ExecuteReader();
             while (rows.Read())
             {
-                hash.AppendData([1]);
+                if (used == buffer.Length) Flush();
+                buffer[used++] = 1;
                 for (int i = 0; i < rows.FieldCount; i++)
                 {
                     var value = rows.GetValue(i);
-                    if (value is long integer)
+                    // Preserve the exact typed byte stream, including storage
+                    // classes. Batch small writes to the platform hash provider.
+                    if (value is long integer) Field(2, integer);
+                    else if (value is string text)
                     {
-                        hash.AppendData([2]);
-                        BinaryPrimitives.WriteInt64BigEndian(size, integer);
-                        hash.AppendData(size);
-                        continue;
+                        int length = Encoding.UTF8.GetByteCount(text);
+                        Field(3, length);
+                        if (length > buffer.Length)
+                        {
+                            Flush();
+                            hash.AppendData(Encoding.UTF8.GetBytes(text));
+                            continue;
+                        }
+                        if (buffer.Length - used < length) Flush();
+                        used += Encoding.UTF8.GetBytes(text, buffer.AsSpan(used));
                     }
-                    byte[] data = value switch
+                    else if (value is byte[] data)
                     {
-                        string text => Encoding.UTF8.GetBytes(text),
-                        byte[] bytes => bytes,
-                        _ => throw new JournalRecoveryException()
-                    };
-                    hash.AppendData(value is string ? [3] : [4]);
-                    BinaryPrimitives.WriteInt64BigEndian(size, data.Length);
-                    hash.AppendData(size);
-                    hash.AppendData(data);
+                        Field(4, data.Length);
+                        if (buffer.Length - used < data.Length) Flush();
+                        if (data.Length > buffer.Length) hash.AppendData(data);
+                        else
+                        {
+                            data.CopyTo(buffer, used);
+                            used += data.Length;
+                        }
+                    }
+                    else throw new JournalRecoveryException();
                 }
             }
         }
+        Flush();
         return FormattableString.Invariant($"{number}:{Convert.ToHexString(hash.GetHashAndReset())}");
     }
 }

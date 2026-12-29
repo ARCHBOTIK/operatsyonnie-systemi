@@ -202,6 +202,22 @@ internal static class InstalledChecks
         throw new InvalidDataException();
     }
 
+#if WINDOWS && SP057_ACCEPTANCE
+    // Keep the protected guard in the installed probe. The public constructor
+    // deliberately rejects an activated database, including after revocation.
+    private static async Task<SyncJournal> OpenOwner(string path, Uri origin, Guid vault, Guid device,
+        CancellationToken ct)
+    {
+        const string consent = "securepassword.sync-consent.v1";
+        async Task<string> Binding() => await Read("test.owner.scope") ?? throw new InvalidDataException();
+        var activation = new SyncActivation(path, () => Read(consent), value => Write(consent, value));
+        var journal = await activation.OpenAsync(new(origin, vault, device), await Binding(), false,
+            Binding, ct.ThrowIfCancellationRequested, ct);
+        journal.RequireFresh();
+        return journal;
+    }
+#endif
+
     private static async Task Exchange(string root, int port, SyncBootstrapProfile profile, SyncBootstrapProfile peer,
         DeviceEnrollmentWorkflow owner, DeviceEnrollmentWorkflow editor, Guid editorId, VaultSessionService session, CancellationToken ct)
     {
@@ -237,7 +253,19 @@ internal static class InstalledChecks
                         }
                         catch (InvalidDataException) when (!runtime.Configured) { }
                         finally { SecureStorage.Default.Remove(SyncProtectedStorage.Profile); }
-                        await runtime.EnableAsync(session.Generation, ct);
+                        // A locally encrypted row predating sync consent.
+                        notes.TrackChanges = false;
+                        notes.AddAndSave(new() { Id = 1, Title = "synthetic", Content = "create" });
+                        notes.TrackChanges = true;
+                        var (approval, _, _, first) = await runtime.PreviewAsync(ct);
+                        if (!first) throw new InvalidDataException();
+                        await Write("test.owner.scope", approval[..approval.IndexOf(':')]);
+                        await runtime.MigrateAsync(session.Generation, ct, approval, false, null, () => Task.FromResult(false));
+                        if (runtime.Configured || notes.getAll().Single().Sync is not null) throw new InvalidDataException();
+                        var (confirmation, _, undo, fresh) = await runtime.PreviewAsync(ct);
+                        if (!undo || fresh || confirmation != approval) throw new InvalidDataException();
+                        await runtime.MigrateAsync(session.Generation, ct, confirmation, false, null);
+                        if (notes.getAll().Single().Sync is not { Dirty: true }) throw new InvalidDataException();
                         if (!runtime.Configured || await Read("securepassword.sync-consent.v1") is null) throw new InvalidDataException();
                     }
                 }
@@ -251,10 +279,18 @@ internal static class InstalledChecks
                     if (action == "delete") repo.RemoveAndSave(old.Id, old.Sync!.Revision);
                     else repo.UpdateAndSave(item, old.Sync!.Revision);
                 }
-                Change(notes, new NoteEntry { Title = "synthetic", Content = action });
+#if WINDOWS && SP057_ACCEPTANCE
+                if (name != "owner" || action != "create" || interrupt)
+#endif
+                    Change(notes, new NoteEntry { Title = "synthetic", Content = action });
                 Change(cards, new CardEntry { Title = "synthetic", CardNumber = "000000000000", BankName = action });
                 Change(passwords, new PasswordEntry { Title = "synthetic", Login = "sample", Password = action });
+#if WINDOWS && SP057_ACCEPTANCE
+                var journal = name == "owner" ? await OpenOwner(path, new Uri(p.Origin), p.Vault, device, ct)
+                    : new SyncJournal(path, new Uri(p.Origin), p.Vault, device);
+#else
                 var journal = new SyncJournal(path, new Uri(p.Origin), p.Vault, device);
+#endif
                 var slot = "test." + name + ".writer";
                 var writer = new NonceWriterSession(http, "1.2.0", root, () => Read(slot), value => Write(slot, value));
                 var epoch = client.Active ?? throw new InvalidDataException();
@@ -314,11 +350,42 @@ internal static class InstalledChecks
                 string FileFor(string file) => Path.Combine(root, name + "-" + file);
                 var path = name == "owner" ? FileWorker.ResolvePath("sync-events.sqlite") : FileFor("journal.sqlite");
                 var device = Guid.Parse(File.ReadAllText(FileFor("device.txt")));
-                var journal = new SyncJournal(path, new Uri("https://sync.example"), genesis.Vault, device);
                 var notes = new SecureRepository<NoteEntry>(FileFor("notes.dat"), keys);
                 var cards = new SecureRepository<CardEntry>(FileFor("cards.dat"), keys);
                 var passwords = new SecureRepository<PasswordEntry>(FileFor("passwords.dat"), keys);
                 var local = new VaultProjection(passwords, cards, notes);
+                if (next is null && name == "owner")
+                {
+                    using var runtime = new VaultSyncRuntime(new Window(), session, keys, passwords, cards, notes);
+                    try { await runtime.EnableAsync(session.Generation, ct); throw new InvalidOperationException(); }
+                    catch (InvalidDataException) { }
+                    if (await SyncProtectedStorage.ReadIdentityAsync() is not null) throw new InvalidDataException();
+                    try
+                    {
+                        await OpenOwner(path, new Uri("https://sync.example"), genesis.Vault, device, ct);
+                        throw new InvalidDataException("A missing protected checkpoint was accepted.");
+                    }
+                    catch (JournalRecoveryException) { }
+
+                    // Forensic check only. Never open a disconnected protected
+                    // journal for dispatch or bless it by creating a new proof.
+                    using var db = new Microsoft.Data.Sqlite.SqliteConnection(
+                        new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+                        {
+                            DataSource = path, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly, Pooling = false
+                        }.ToString());
+                    db.Open();
+                    using var command = db.CreateCommand();
+                    command.CommandText = "SELECT body, (SELECT count(*) FROM outbox WHERE accepted=0) FROM prepared_push";
+                    using var row = command.ExecuteReader();
+                    if (local.Dirty != 1 || notes.getAll().Single(x => x.Sync!.Dirty).Content != "offline" ||
+                        !row.Read() || row.GetInt64(1) != 3 ||
+                        !SHA256.HashData(row.GetFieldValue<byte[]>(0)).SequenceEqual(File.ReadAllBytes(FileFor("batch.sha256"))))
+                        throw new InvalidDataException();
+                    continue;
+                }
+                var journal = name == "owner" ? await OpenOwner(path, new Uri("https://sync.example"), genesis.Vault, device, ct)
+                    : new SyncJournal(path, new Uri("https://sync.example"), genesis.Vault, device);
                 if (next is not null && name == "owner")
                 {
                     // Fail if the new epoch even tries to fetch a credential for the old batch.
@@ -331,13 +398,6 @@ internal static class InstalledChecks
                         throw new InvalidDataException();
                     }
                     catch (EpochChangedException) { }
-                }
-                if (next is null && name == "owner")
-                {
-                    using var runtime = new VaultSyncRuntime(new Window(), session, keys, passwords, cards, notes);
-                    try { await runtime.EnableAsync(session.Generation, ct); throw new InvalidOperationException(); }
-                    catch (InvalidDataException) { }
-                    if (await SyncProtectedStorage.ReadIdentityAsync() is not null) throw new InvalidDataException();
                 }
                 if (local.Dirty != 1 || notes.getAll().Single(x => x.Sync!.Dirty).Content != "offline" ||
                     journal.PendingCount != 3 || !SHA256.HashData(journal.PreparePush()!.Body)

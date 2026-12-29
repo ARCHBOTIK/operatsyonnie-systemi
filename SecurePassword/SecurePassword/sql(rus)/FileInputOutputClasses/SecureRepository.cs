@@ -288,8 +288,33 @@ public class SecureRepository<T> where T : class, IHasID, new()
         }
     }
 
+    internal string StoragePath => FileWorker.ResolvePath(_fileName);
+
+    internal List<T> MigrationRows()
+    {
+        if (!Monitor.IsEntered(_gate)) throw new InvalidOperationException();
+        EnsureUnlocked();
+        CheckReplacement();
+        return _items.Select(Copy).ToList();
+    }
+
+    internal void ReopenMigration()
+    {
+        if (!Monitor.IsEntered(_gate)) throw new InvalidOperationException();
+        _isLoaded = false;
+        EnsureUnlocked();
+        CheckReplacement();
+    }
+
     internal object ProjectionGate => _gate;
-    internal void NotifyProjected() => Projected?.Invoke();
+    internal void NotifyProjected()
+    {
+        foreach (Action observer in Projected?.GetInvocationList() ?? [])
+        {
+            try { observer(); }
+            catch (Exception) { System.Diagnostics.Trace.TraceError("Projection observer failed."); }
+        }
+    }
 
     internal FileWorker.PreparedFile? PrepareProjection(IReadOnlyList<T> rows, bool viewer,
         IReadOnlyDictionary<Guid, Guid?> oversized, IReadOnlySet<Guid> conflicts)

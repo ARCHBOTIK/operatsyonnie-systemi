@@ -126,9 +126,17 @@ public sealed partial class VaultSyncTests
 
         // On Windows a reader without delete sharing permits the file check
         // but prevents the actual second or third File.Replace.
+        int changedPasswords = 0, changedCards = 0, changedNotes = 0;
+        b.Passwords.Projected += () => throw new InvalidOperationException();
+        b.Passwords.Projected += () => changedPasswords++;
+        b.Cards.Projected += () => changedCards++;
+        b.Notes.Projected += () => changedNotes++;
         using (File.OpenRead(Path.Combine(root.FullName, "2", locked)))
             await Assert.ThrowsAnyAsync<IOException>(() => b.Sync(viewer: true));
         Assert.Single(b.Acks);
+        Assert.Equal(1, changedPasswords);
+        Assert.Equal(locked == "cards.dat" ? 0 : 1, changedCards);
+        Assert.Equal(0, changedNotes);
         await Reopen();
         var saved = Assert.IsType<PendingSyncAcknowledgement>(b.Journal.ReadPendingAcknowledgement());
         Assert.Equal(2, b.Passwords.getAll().Count());

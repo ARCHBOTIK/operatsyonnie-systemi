@@ -561,9 +561,15 @@ public sealed class VaultViewModel : BaseViewModel, ISensitiveViewModel
         }
     }
 
-    private void OnProjected() => MainThread.BeginInvokeOnMainThread(() =>
+    internal Action<Action> DispatchProjection { get; init; } = MainThread.BeginInvokeOnMainThread;
+
+    private void OnProjected() => DispatchProjection(() =>
     {
-        if (!_disposed && _vaultSession.IsAuthenticated) _ = LoadVaultAsync();
+        if (_disposed || !_vaultSession.IsAuthenticated) return;
+        // A category may have committed even if the remaining replacements
+        // failed. Do not retain a stale selection during the asynchronous read.
+        SelectedItem = null;
+        _ = LoadVaultAsync();
     });
 
     private void OnSessionStateChanged()

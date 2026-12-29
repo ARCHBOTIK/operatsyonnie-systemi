@@ -61,6 +61,9 @@ public sealed partial class VaultSyncTests : IDisposable
             Restart();
         }
 
+        internal VaultMigration Migration(Func<string?> read, Action<string> write, Action? check = null) =>
+            new(Vault, keys, directory, read, write, check ?? (() => { }));
+
         internal void Restart()
         {
             Passwords = new(Path.Combine(directory, "passwords.dat"), keys) { TrackChanges = true };

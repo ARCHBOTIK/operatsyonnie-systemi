@@ -25,19 +25,85 @@ internal sealed class SyncStatusPage : ContentPage
         var runtime = (Application.Current as App)?.SyncRuntime;
         source ??= runtime?.Scheduler;
         this.source = source;
-        var connect = new Button { Text = "Включить тестовый обмен", IsVisible = runtime is { Configured: false } };
-        connect.Clicked += async (_, _) =>
+        var connect = new Button { Text = "Подключить тестовое хранилище", IsVisible = runtime is { Configured: false } };
+        var inspect = new Button { Text = "Сверить локальное состояние", IsVisible = runtime is { Configured: true } };
+        var report = new Label();
+        var cancel = new Button { Text = "Прервать", IsVisible = false };
+        CancellationTokenSource? operation = null;
+        cancel.Clicked += (_, _) => operation?.Cancel();
+        inspect.Clicked += async (_, _) =>
         {
-            if (runtime is null || !session.IsAuthenticated || lifetime is not { } current) return;
+            if (runtime is null || !session.IsAuthenticated) return;
             long generation = session.Generation;
             await ActAsync(async ct =>
             {
-                var (binding, prompt) = await runtime.ActivationPromptAsync();
-                if (lifetime == current && session.IsAuthenticated && generation == session.Generation &&
-                    await DisplayAlertAsync("Тестовая синхронизация", prompt, "Включить", "Отмена"))
-                    await runtime.EnableAsync(generation, ct, binding);
+                var text = await runtime.InventoryAsync(ct);
+                if (session.IsAuthenticated && generation == session.Generation && !ct.IsCancellationRequested)
+                    report.Text = text;
             });
-            connect.IsVisible = !runtime.Configured;
+        };
+        connect.Clicked += async (_, _) =>
+        {
+            if (runtime is null || !session.IsAuthenticated || lifetime is not { } current || busy) return;
+            long generation = session.Generation;
+            await ActAsync(async token =>
+            {
+                using var job = CancellationTokenSource.CreateLinkedTokenSource(token);
+                operation = job;
+                var ct = job.Token;
+                cancel.IsVisible = true;
+                report.Text = "Проверка локальных файлов…";
+                try
+                {
+                    var (binding, prompt, undo, first) = await runtime.PreviewAsync(ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (lifetime != current || !session.IsAuthenticated || generation != session.Generation) return;
+                    string choice = undo
+                        ? await DisplayActionSheetAsync("Найдена незавершённая миграция", "Отмена", null,
+                            "Продолжить", "Восстановить копию")
+                        : "Подключить";
+                    if ((choice is "Подключить" or "Продолжить") &&
+                        !await DisplayAlertAsync(first ? "Проверка хранилища" : "Подключить хранилище?",
+                            prompt, first ? "Создать копию" : "Подключить", "Отмена"))
+                        choice = "Отмена";
+                    ct.ThrowIfCancellationRequested();
+                    if (choice is not ("Подключить" or "Продолжить" or "Восстановить копию"))
+                    {
+                        report.Text = "Подключение отменено.";
+                        return;
+                    }
+                    var progress = new Progress<string>(text => { if (lifetime == current && !ct.IsCancellationRequested) report.Text = text; });
+                    async Task<bool> Confirm()
+                    {
+                        if (lifetime != current || !session.IsAuthenticated || generation != session.Generation) return false;
+                        bool approved = await DisplayAlertAsync("Копия проверена",
+                            "После подключения восстановить локальную копию поверх истории обмена будет нельзя. Начать синхронизацию?",
+                            "Подключить", "Отмена");
+                        return approved && lifetime == current && session.IsAuthenticated && generation == session.Generation;
+                    }
+                    await runtime.MigrateAsync(generation, ct, binding, choice == "Восстановить копию", progress,
+                        first ? Confirm : null);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    report.Text = "Прервано. Проверьте состояние и продолжите подключение.";
+                }
+                catch (IOException)
+                {
+                    report.Text = "Проверьте свободное место и доступ к файлам. Повторите проверку.";
+                }
+                catch (InvalidDataException)
+                {
+                    report.Text = "Проверьте поля и размер записей, ключ и версию приложения.";
+                }
+                finally
+                {
+                    cancel.IsVisible = false;
+                    operation = null;
+                    connect.IsVisible = !runtime.Configured;
+                    inspect.IsVisible = runtime.Configured;
+                }
+            });
         };
         review.Clicked += async (_, _) =>
         {
@@ -72,7 +138,7 @@ internal sealed class SyncStatusPage : ContentPage
         Content = new ScrollView { Content = new VerticalStackLayout
         {
             Padding = 20, Spacing = 12,
-            Children = { heading, info, counters, connect, review, retry, pause, resume, details, serverAddress, checkServer, serverResult, pairing, close }
+            Children = { heading, info, counters, connect, inspect, report, cancel, review, retry, pause, resume, details, serverAddress, checkServer, serverResult, pairing, close }
         } };
     }
 
@@ -174,6 +240,9 @@ internal sealed class SyncStatusPage : ContentPage
         string? failure = null;
         try { await action(ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (EpochChangedException) { failure = "Устройство, права или ключ изменились. Сверьте доступ с владельцем. Очередь сохранена."; }
+        catch (System.Security.Cryptography.CryptographicException) { failure = "Не удалось открыть данные. Проверьте исходный ключ и доступ к защищённому хранилищу."; }
+        catch (Microsoft.Data.Sqlite.SqliteException) { failure = "Не удалось открыть журнал. Сохраните локальные файлы и проверьте свободное место."; }
         catch (JournalRecoveryException) { failure = "Актуальность журнала не подтверждена. Обмен остановлен до сверки с владельцем."; }
         catch (Exception) { failure = "Действие не подтверждено. Проверьте текущее состояние."; }
         finally
