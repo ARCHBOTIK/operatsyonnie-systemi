@@ -13,8 +13,32 @@ public static class ServiceImageGenerator
     {
         string key = BuildLookupValue(serviceName, fallbackText);
         string displayText = GetDisplayLetters(string.IsNullOrWhiteSpace(serviceName) ? fallbackText ?? "?" : serviceName);
-        byte[] imageBytes = GenerateServiceImage(displayText, key, 200, 200);
-        return $"data:image/png;base64,{Convert.ToBase64String(imageBytes)}";
+        return GetIconOrFallback(() =>
+        {
+            byte[] imageBytes = GenerateServiceImage(displayText, key, 200, 200);
+            return $"data:image/png;base64,{Convert.ToBase64String(imageBytes)}";
+        });
+    }
+
+    // A decorative icon must not make an otherwise readable vault item unavailable.
+    internal static string GetIconOrFallback(Func<string> render)
+    {
+        try
+        {
+            return render();
+        }
+        catch (DllNotFoundException)
+        {
+            return "icon_login.svg";
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return "icon_login.svg";
+        }
+        catch (TypeInitializationException ex) when (ex.InnerException is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return "icon_login.svg";
+        }
     }
 
     public static (string IconPath, string Color1, string Color2) GetServiceIconWithColors(string? serviceName, string? fallbackText = null)

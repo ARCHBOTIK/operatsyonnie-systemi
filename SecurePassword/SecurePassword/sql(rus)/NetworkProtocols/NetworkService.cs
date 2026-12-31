@@ -21,7 +21,7 @@ public sealed class NetworkService
 
     public string? GetLocalIpAddress()
     {
-        string? networkInterfaceAddress = GetLocalIpAddressFromNetworkInterfaces();
+        string? networkInterfaceAddress = TryDiscoverLocalIpAddress(GetLocalIpAddressFromNetworkInterfaces);
         if (!string.IsNullOrWhiteSpace(networkInterfaceAddress))
             return networkInterfaceAddress;
 
@@ -275,6 +275,20 @@ public sealed class NetworkService
         var networkAccess = Connectivity.Current.NetworkAccess;
         if (networkAccess is not NetworkAccess.Local and not NetworkAccess.Internet)
             throw new InvalidOperationException("Нет подключения к локальной сети.");
+    }
+
+    // Network enumeration is a best-effort UI hint. An unavailable interface
+    // must not prevent the sync screen (or the Android Wi-Fi fallback) opening.
+    internal static string? TryDiscoverLocalIpAddress(Func<string?> discover)
+    {
+        try
+        {
+            return discover();
+        }
+        catch (NetworkInformationException)
+        {
+            return null;
+        }
     }
 
     private static string? GetLocalIpAddressFromNetworkInterfaces()
